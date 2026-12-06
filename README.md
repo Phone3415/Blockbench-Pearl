@@ -2,7 +2,9 @@
 
 **Blockbench Pearl** is a performance-focused fork of [Blockbench](https://www.blockbench.net) (`JannisX11/blockbench`) — a free and open-source model editor for low-poly models with pixel art textures — featuring selective Rust (`napi-rs`) acceleration, WebGL/3D culling, and $O(N)$ data-path optimizations while preserving full `.bbmodel` and plugin compatibility.
 
-Upstream website and original download: [blockbench.net](https://www.blockbench.net)
+* **Downloads (Windows `.exe`, macOS `.dmg`/`.zip`, Linux `.AppImage`/`.deb`/`.rpm`):** [GitHub Releases](https://github.com/Phone3415/Blockbench-Pearl/releases/latest)
+* **Web App:** [phone3415.github.io/Blockbench-Pearl](https://phone3415.github.io/Blockbench-Pearl/)
+* **Upstream website:** [blockbench.net](https://www.blockbench.net)
 
 ![Interface](https://web.blockbench.net/content/front_page_app.png)
 
