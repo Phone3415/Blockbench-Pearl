@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const buildConfig = structuredClone(pkg.build || {});
+delete buildConfig.afterSign;
 if (buildConfig.win) {
 	delete buildConfig.win.signtoolOptions;
 }
