@@ -1,0 +1,141 @@
+name: Build Release
+
+on:
+  push:
+    branches:
+      - Release
+  workflow_dispatch:
+
+jobs:
+  typecheck-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Build Web bundle
+        run: npm run build-web
+
+      - name: Upload Web bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blockbench-pearl-web
+          path: |
+            dist/bundle.js
+            dist/bundle.js.map
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Rust UV packer
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path native/uv_packer/Cargo.toml
+          Copy-Item native/uv_packer/target/release/fa_uv_pack_core_packtemplates.dll native/uv_packer/uv_packer.node -Force
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build Windows portable .exe
+        run: npm run build-exe
+
+      - name: Build Windows NSIS installer .exe
+        run: node ./scripts/build_exe.mjs nsis
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: blockbench-pearl-windows
+          path: dist-electron/*.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Rust UV packer
+        run: |
+          cargo build --release --manifest-path native/uv_packer/Cargo.toml
+          cp native/uv_packer/target/release/libfa_uv_pack_core_packtemplates.dylib native/uv_packer/uv_packer.node
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build macOS .dmg installer and .zip app binary
+        run: npm run build-electron && node ./scripts/build_exe.mjs mac
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: blockbench-pearl-macos
+          path: |
+            dist-electron/*.dmg
+            dist-electron/*.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Rust UV packer
+        run: |
+          cargo build --release --manifest-path native/uv_packer/Cargo.toml
+          cp native/uv_packer/target/release/libfa_uv_pack_core_packtemplates.so native/uv_packer/uv_packer.node
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install rpm
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - name: Build Linux installers and AppImage binary
+        run: npm run build-electron && node ./scripts/build_exe.mjs linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: blockbench-pearl-linux
+          path: |
+            dist-electron/*.AppImage
+            dist-electron/*.deb
+            dist-electron/*.rpm

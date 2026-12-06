@@ -360,6 +360,7 @@ export const Painter = {
 		delete Painter.current.alpha_matrix;
 		delete Painter.editing_area;
 		delete Painter.current.cached_canvases;
+		delete Painter.current.stroke_buffers;
 		delete Painter.current.last_pixel;
 		delete Painter.current.texture;
 		delete Painter.current.textures;
@@ -498,7 +499,12 @@ export const Painter = {
 	useBrush(texture, ctx, x, y, event) {
 
 		let use_2nd_color = Keybinds.extra.paint_secondary_color.keybind.isTriggered(Painter.current.start_event ?? event);
-		var color = tinycolor(ColorPanel.get(use_2nd_color)).toRgb();
+		let color_str = ColorPanel.get(use_2nd_color);
+		if (Painter._cached_color_str !== color_str) {
+			Painter._cached_color_str = color_str;
+			Painter._cached_color_rgb = tinycolor(color_str).toRgb();
+		}
+		var color = Painter._cached_color_rgb;
 		var size = BarItems.slider_brush_size.get();
 		let softness = BarItems.slider_brush_softness.get()/100;
 		let max_opacity = BarItems.slider_brush_opacity.get()/(settings.opacity_range.value == '255' ? 255 : 100);
@@ -604,7 +610,12 @@ export const Painter = {
 		return dimensions;
 	},
 	useFilltool(texture, ctx, x, y, area) {
-		let color = tinycolor(ColorPanel.get()).toRgb();
+		let color_str = ColorPanel.get();
+		if (Painter._cached_color_str !== color_str) {
+			Painter._cached_color_str = color_str;
+			Painter._cached_color_rgb = tinycolor(color_str).toRgb();
+		}
+		let color = Painter._cached_color_rgb;
 		let b_opacity = BarItems.slider_brush_opacity.get()/(settings.opacity_range.value == '255' ? 255 : 100);
 		let fill_mode = BarItems.fill_mode.get()
 		let blend_mode = BarItems.blend_mode.value;
@@ -1744,28 +1755,78 @@ export const Painter = {
 		}
 		if (local_x < 0) { x -= local_x; local_x = 0; }
 		if (local_y < 0) { y -= local_y; local_y = 0; }
-		w = Math.min(w, ctx.canvas.width - local_x);
-		h = Math.min(h, ctx.canvas.height - local_y);
-		if (!w || !h) return;
-		let arr = ctx.getImageData(local_x, local_y, w, h);
-		let changes = false;
-		for (let i = 0; i < arr.data.length; i += 4) {
-			let pixel = [arr.data[i], arr.data[i+1], arr.data[i+2], arr.data[i+3]];
+		let cw = ctx.canvas.width;
+		let ch = ctx.canvas.height;
+		w = Math.min(w, cw - local_x);
+		h = Math.min(h, ch - local_y);
+		if (w <= 0 || h <= 0) return;
 
-			let px = x + (i/4) % w;
-			let py = y + Math.floor((i/4) / w);
-			let result = cb(px, py, pixel);
-
-			if (result) {
-				arr.data[i+0] = result[0];
-				arr.data[i+1] = result[1];
-				arr.data[i+2] = result[2];
-				arr.data[i+3] = result[3];
-				changes = true;
+		let buf = null;
+		if (Painter.current.textures) {
+			if (!Painter.current.stroke_buffers) {
+				Painter.current.stroke_buffers = new Map();
+			}
+			buf = Painter.current.stroke_buffers.get(ctx);
+			if (!buf || buf.width !== cw || buf.height !== ch) {
+				buf = ctx.getImageData(0, 0, cw, ch);
+				Painter.current.stroke_buffers.set(ctx, buf);
 			}
 		}
-		if (changes) {
-			ctx.putImageData(arr, local_x, local_y);
+
+		let arr = buf || ctx.getImageData(local_x, local_y, w, h);
+		let data = arr.data;
+		let changes = false;
+		const pixel = [0, 0, 0, 0];
+
+		if (buf) {
+			for (let row = 0; row < h; row++) {
+				let py = y + row;
+				let row_offset = ((local_y + row) * cw + local_x) * 4;
+				for (let col = 0; col < w; col++) {
+					let i = row_offset + col * 4;
+					pixel[0] = data[i];
+					pixel[1] = data[i + 1];
+					pixel[2] = data[i + 2];
+					pixel[3] = data[i + 3];
+
+					let result = cb(x + col, py, pixel);
+					if (result) {
+						data[i]     = result[0];
+						data[i + 1] = result[1];
+						data[i + 2] = result[2];
+						data[i + 3] = result[3];
+						changes = true;
+					}
+				}
+			}
+			if (changes) {
+				ctx.putImageData(buf, 0, 0, local_x, local_y, w, h);
+				if (window.Preview) Preview.markAllDirty();
+			}
+		} else {
+			for (let i = 0; i < data.length; i += 4) {
+				pixel[0] = data[i];
+				pixel[1] = data[i + 1];
+				pixel[2] = data[i + 2];
+				pixel[3] = data[i + 3];
+
+				let p_idx = i >> 2;
+				let px = x + (p_idx % w);
+				let py = y + Math.floor(p_idx / w);
+				let result = cb(px, py, pixel);
+
+				if (result) {
+					data[i]     = result[0];
+					data[i + 1] = result[1];
+					data[i + 2] = result[2];
+					data[i + 3] = result[3];
+					changes = true;
+				}
+			}
+			if (changes) {
+				ctx.putImageData(arr, local_x, local_y);
+				if (window.Preview) Preview.markAllDirty();
+			}
 		}
 	},
 	/**

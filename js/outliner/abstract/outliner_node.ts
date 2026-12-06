@@ -40,12 +40,14 @@ export abstract class OutlinerNode {
 			temp_data: {},
 		});
 	}
+	static _batch_loading: boolean = false;
 	/**
 	 * Initializes the node. This should always be called when creating nodes that will be used in the outliner.
 	 */
 	init(): this {
+		const is_new = OutlinerNode.uuids[this.uuid] !== this;
 		OutlinerNode.uuids[this.uuid] = this;
-		if (!this.parent || (this.parent === 'root' && Outliner.root.indexOf(this) === -1)) {
+		if (!OutlinerNode._batch_loading && (!this.parent || (this.parent === 'root' && (is_new || Outliner.root.indexOf(this) === -1)))) {
 			this.addTo('root')
 		}
 		return this;

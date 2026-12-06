@@ -1,7 +1,7 @@
 {
-	"name": "Blockbench",
-	"description": "Low-poly modeling and animation software",
-	"desktopName": "net.blockbench.blockbench",
+	"name": "blockbench-pearl",
+	"description": "Blockbench Pearl — Fast, Rust-accelerated low-poly modeling and animation software",
+	"desktopName": "net.blockbench.pearl",
 	"version": "5.2.4",
 	"license": "GPL-3.0-or-later",
 	"author": {
@@ -11,7 +11,7 @@
 	"homepage": "https://blockbench.net",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/JannisX11/blockbench.git"
+		"url": "git+https://github.com/Phone3415/Blockbench-Pearl.git"
 	},
 	"main": "electron/main.js",
 	"type": "module",
@@ -23,8 +23,8 @@
 	},
 	"build": {
 		"afterSign": "scripts/notarize.js",
-		"appId": "blockbench",
-		"productName": "Blockbench",
+		"appId": "blockbench-pearl",
+		"productName": "Blockbench Pearl",
 		"artifactName": "${productName}_${version}.${ext}",
 		"directories": {
 			"output": "dist-electron"
@@ -58,6 +58,7 @@
 			"dist/bundle.js",
 			"dist/bundle.js.map",
 			"lib/gif.worker.js",
+			"native/uv_packer/uv_packer.node",
 			"electron/",
 			"index.html",
 			"package.json",
@@ -142,6 +143,7 @@
 		"build-web": "node ./build.js --target=web",
 		"build-electron": "node ./build.js --target=electron",
 		"build-test-portable": "npm run build-electron && electron-builder --windows portable --publish=never",
+		"build-exe": "npm run build-electron && node ./scripts/build_exe.mjs portable",
 		"publish-windows": "npm run build-electron && electron-builder -w --publish=onTagOrDraft && node ./scripts/rename_portable.js && electron-builder --windows portable --publish=onTagOrDraft",
 		"publish-mac": "npm uninstall electron-color-picker && npm run build-electron && caffeinate -i electron-builder --publish=always",
 		"publish-linux": "npm uninstall electron-color-picker && npm run build-electron && electron-builder --linux --publish=onTagOrDraft",
@@ -183,6 +185,7 @@
 		"prismjs": "^1.29.0",
 		"strip-json-comments": "^5.0.3",
 		"three": "^0.129.0",
+		"three-mesh-bvh": "^0.5.10",
 		"tinycolor2": "^1.6.0",
 		"ts-unused-exports": "^11.0.1",
 		"typedoc": "^0.28.14",

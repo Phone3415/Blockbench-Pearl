@@ -550,6 +550,10 @@
 	#cubes_list > li:last-child {
 		margin-bottom: 180px;
 	}
+	.outliner_node {
+		content-visibility: auto;
+		contain-intrinsic-size: auto 28px;
+	}
 	.outliner_object > i {
 		flex: 0 0 20px;
 		text-align: center;
@@ -2842,47 +2846,34 @@ span.controller_state_section_info {
 		padding: 0 5px;
 	}
 
-	.mesh_uv_face {
+	.mesh_uv_faces {
 		position: absolute;
+		top: 0;
+		left: 0;
+		overflow: visible;
 		pointer-events: none;
 		touch-action: none;
-		z-index: 1;
-	}
-	.mesh_uv_face.selected {
 		z-index: 2;
 	}
-	.mesh_uv_face svg {
-		height: 100%;
-		width: 100%;
-		position: absolute;
-	}
-	.mesh_uv_face polygon {
+	.mesh_uv_face {
 		pointer-events: initial;
 		fill: var(--color-uv-background);
 		stroke: var(--color-uv-unselected);
 		stroke-width: var(--uv-line-width);
 	}
-	.mesh_uv_face:hover polygon {
+	.mesh_uv_face:hover {
 		stroke: var(--color-uv-hover);
 		fill: var(--color-uv-background-hover);
 	}
-	.mesh_uv_face.selected polygon {
+	.mesh_uv_face.selected {
 		stroke: var(--color-uv-selected);
 	}
-	.uv_mesh_vertex {
+	.mesh_uv_handles {
 		position: absolute;
-		pointer-events: initial;
+		top: 0;
+		left: 0;
+		pointer-events: none;
 		z-index: 3;
-		margin: -4px;
-		height: 10px;
-		width: 10px;
-		background-color:  white;
-		border: 1px solid black;
-		border-radius: 5px;
-		cursor: move;
-	}
-	.uv_mesh_vertex.selected {
-		background-color:  var(--color-accent);
 	}
 	.uv_helper_line_x {
 		top: 0;

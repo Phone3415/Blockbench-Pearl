@@ -27,18 +27,29 @@ export abstract class OutlinerElement extends OutlinerNode {
 		this.selected = false;
 	}
 	init() {
+		const is_new = OutlinerNode.uuids[this.uuid] !== this;
 		super.init();
-		Project.elements.safePush(this);
+		if (is_new) {
+			Project.elements.push(this);
+		} else {
+			Project.elements.safePush(this);
+		}
 		if (!this.mesh || !this.mesh.parent) {
 			this.preview_controller.setup(this);
 		}
 		return this;
 	}
+	static _bulk_removing: Set<OutlinerElement> | null = null;
 	remove() {
-		this.unselect()
-		super.remove();
-		Project.selected_elements.remove(this);
-		Project.elements.remove(this);
+		if (OutlinerElement._bulk_removing) {
+			OutlinerElement._bulk_removing.add(this);
+			this.selected = false;
+			super.remove();
+		} else {
+			if (this.selected) this.unselect();
+			super.remove();
+			Project.elements.remove(this);
+		}
 		if (this.children) {
 			let i = this.children.length-1
 			while (i >= 0) {
@@ -149,6 +160,7 @@ export abstract class OutlinerElement extends OutlinerNode {
 		) {
 			var starting_point: boolean;
 			var last_selected = Outliner.selected.last();
+			const selected_set = new Set(Outliner.selected);
 			this.getParentArray().forEach((s, i) => {
 				if ((s as OutlinerElement) === last_selected || s === this) {
 					if (starting_point) {
@@ -157,7 +169,8 @@ export abstract class OutlinerElement extends OutlinerNode {
 						starting_point = true
 					}
 					if (s.type !== 'group') {
-						if (!Outliner.selected.includes(s as OutlinerElement)) {
+						if (!selected_set.has(s as OutlinerElement)) {
+							selected_set.add(s as OutlinerElement);
 							s.markAsSelected(true)
 							just_selected.push(s)
 						}
@@ -166,7 +179,8 @@ export abstract class OutlinerElement extends OutlinerNode {
 					}
 				} else if (starting_point) {
 					if (s.type !== 'group') {
-						if (!Outliner.selected.includes(s as OutlinerElement)) {
+						if (!selected_set.has(s as OutlinerElement)) {
+							selected_set.add(s as OutlinerElement);
 							s.markAsSelected(true)
 							just_selected.push(s)
 						}
@@ -289,7 +303,7 @@ export abstract class OutlinerElement extends OutlinerNode {
 
 		Object.defineProperty(constructor, 'all', {
 			get() {
-				return (Project.elements?.length && Project.elements.find(element => element instanceof constructor))
+				return Project.elements?.length
 					 ? Project.elements.filter(element => element instanceof constructor)
 					 : [];
 			},
@@ -299,7 +313,7 @@ export abstract class OutlinerElement extends OutlinerNode {
 		})
 		Object.defineProperty(constructor, 'selected', {
 			get() {
-				return (Project.selected_elements?.length && Project.selected_elements.find(element => element instanceof constructor))
+				return Project.selected_elements?.length
 					 ? Project.selected_elements.filter(element => element instanceof constructor)
 					 : [];
 			},

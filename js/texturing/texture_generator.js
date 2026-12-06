@@ -1,3 +1,27 @@
+let _nativeUvPacker = undefined;
+function getNativeUvPacker() {
+	if (_nativeUvPacker !== undefined) return _nativeUvPacker;
+	if (!isApp) {
+		_nativeUvPacker = null;
+		return null;
+	}
+	try {
+		const pathMod = require('path');
+		const candidates = [
+			pathMod.join(__dirname, 'native', 'uv_packer', 'uv_packer.node'),
+			pathMod.resolve('native', 'uv_packer', 'uv_packer.node'),
+		];
+		for (const p of candidates) {
+			try {
+				_nativeUvPacker = require(p);
+				return _nativeUvPacker;
+			} catch (_) {}
+		}
+	} catch (_) {}
+	_nativeUvPacker = null;
+	return null;
+}
+
 export const TextureGenerator = {
 	background_color: new ColorPicker({
 		id: 'background_color',
@@ -966,7 +990,27 @@ export const TextureGenerator = {
 
 			let extend_x = 0;
 			let extend_y = 0;
-			let fill_map = {};
+			const BITSET_DIM = 2048;
+			const fill_bits = new Uint32Array(BITSET_DIM * (BITSET_DIM >> 5));
+			let fill_overflow = null;
+
+			function isOccupied(x, y) {
+				if (x >= 0 && x < BITSET_DIM && y >= 0 && y < BITSET_DIM) {
+					const idx = y * BITSET_DIM + x;
+					return (fill_bits[idx >>> 5] & (1 << (idx & 31))) !== 0;
+				}
+				return !!(fill_overflow && fill_overflow[x]?.[y]);
+			}
+			function occupy(x, y) {
+				if (x >= 0 && x < BITSET_DIM && y >= 0 && y < BITSET_DIM) {
+					const idx = y * BITSET_DIM + x;
+					fill_bits[idx >>> 5] |= (1 << (idx & 31));
+				} else {
+					if (!fill_overflow) fill_overflow = {};
+					if (!fill_overflow[x]) fill_overflow[x] = {};
+					fill_overflow[x][y] = true;
+				}
+			}
 
 			// When appending to template, mark already used spots as occupied
 			if (makeTexture instanceof Texture) {
@@ -988,8 +1032,7 @@ export const TextureGenerator = {
 							if (face_matrix && !face_matrix[x]) continue;
 							for (let y = Math.floor(rect.ay); y < Math.ceil(rect.by); y++) {
 								if (face_matrix && !face_matrix[x][y]) continue;
-								if (!fill_map[x]) fill_map[x] = {};
-								fill_map[x][y] = true;
+								occupy(x, y);
 							}
 						}
 						
@@ -1046,13 +1089,10 @@ export const TextureGenerator = {
 			})
 
 
-			function occupy(x, y) {
-				if (!fill_map[x]) fill_map[x] = {}
-				fill_map[x][y] = true
-			}
-			function forTemplatePixel(tpl, sx, sy, cb) {
+			function getTemplateOffsets(tpl) {
 				let w = tpl.width;
 				let h = tpl.height;
+				let coords = [];
 
 				if (options.padding) {
 					w++; h++;
@@ -1066,7 +1106,7 @@ export const TextureGenerator = {
 								(!tpl.matrix[x] || !tpl.matrix[x][y-1]) &&
 								(!tpl.matrix[x-1] || !tpl.matrix[x-1][y-1])
 							) continue;
-							if (cb(sx+x, sy+y)) return;
+							coords.push(x, y);
 						}
 					}
 				} else {
@@ -1074,31 +1114,50 @@ export const TextureGenerator = {
 						if (tpl.matrix && !tpl.matrix[x]) continue;
 						for (let y = 0; y < h; y++) {
 							if (tpl.matrix && !tpl.matrix[x][y]) continue;
-							if (cb(sx+x, sy+y)) return;
+							coords.push(x, y);
 						}
 					}
 				}
+				return new Int32Array(coords);
 			}
-			function place(tpl, x, y) {
-				var works = true;
-				forTemplatePixel(tpl, x, y, (tx, ty) => {
-					if (fill_map[tx]?.[ty]) {
-						works = false;
-						return true;
+			function place(tpl, offsets, x, y) {
+				for (let i = 0; i < offsets.length; i += 2) {
+					if (isOccupied(x + offsets[i], y + offsets[i + 1])) {
+						return false;
 					}
-				})
-				if (works) {
-					forTemplatePixel(tpl, x, y, occupy)
-					tpl.posx = x;
-					tpl.posy = y;
-					extend_x = Math.max(extend_x, x + tpl.width);
-					extend_y = Math.max(extend_y, y + tpl.height);
-					return true;
 				}
+				for (let i = 0; i < offsets.length; i += 2) {
+					occupy(x + offsets[i], y + offsets[i + 1]);
+				}
+				tpl.posx = x;
+				tpl.posy = y;
+				extend_x = Math.max(extend_x, x + tpl.width);
+				extend_y = Math.max(extend_y, y + tpl.height);
+				return true;
 			}
 
 			let total = (box_uv_templates.length * 6 + face_list.length) * 1.05;
 			let handled = 0;
+			let used_native = false;
+			if (!(makeTexture instanceof Texture) && (box_uv_templates.length + face_list.length) >= 16) {
+				const native_packer = getNativeUvPacker();
+				if (native_packer) {
+					try {
+						const all_tpls = box_uv_templates.concat(face_list);
+						const packed = native_packer.packTemplates(all_tpls, !!options.padding);
+						for (let i = 0; i < all_tpls.length; i++) {
+							all_tpls[i].posx = packed.positions[i][0];
+							all_tpls[i].posy = packed.positions[i][1];
+						}
+						extend_x = packed.extend_x;
+						extend_y = packed.extend_y;
+						used_native = true;
+					} catch (_) {
+						used_native = false;
+					}
+				}
+			}
+			if (!used_native) {
 			outer_loop:
 			for (let tpl of box_uv_templates) {
 				if (performance.now() - last_timeout > 24) {
@@ -1106,12 +1165,13 @@ export const TextureGenerator = {
 				}
 				if (cancelled) return;
 				handled += 6;
+				let offsets = getTemplateOffsets(tpl);
 				//Scan for empty spot
 				for (let line = 0; line < 2e3; line++) {
 					for (let space = 0; space <= line; space++) {
-						if (place(tpl, space, line)) continue outer_loop;
+						if (place(tpl, offsets, space, line)) continue outer_loop;
 						if (space == line) continue;
-						if (place(tpl, line, space)) continue outer_loop;
+						if (place(tpl, offsets, line, space)) continue outer_loop;
 					}
 				}
 			}
@@ -1122,14 +1182,16 @@ export const TextureGenerator = {
 				}
 				if (cancelled) return;
 				handled += 1;
+				let offsets = getTemplateOffsets(tpl);
 				//Scan for empty spot
 				for (var line = 0; line < 2e3; line++) {
 					for (var space = 0; space <= line; space++) {
-						if (place(tpl, space, line)) continue outer_loop2;
+						if (place(tpl, offsets, space, line)) continue outer_loop2;
 						if (space == line) continue;
-						if (place(tpl, line, space)) continue outer_loop2;
+						if (place(tpl, offsets, line, space)) continue outer_loop2;
 					}
 				}
+			}
 			}
 
 			

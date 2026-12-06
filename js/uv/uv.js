@@ -566,6 +566,11 @@ export const UVEditor = {
 		let selected_cubes = Cube.selected;
 		return !selected_cubes.length || !selected_cubes.find(cube => cube.box_uv);
 	},
+	// Meshes always use per-vertex UVs, so box UV snapping must not apply to them even if the project uses box UV
+	isMeshOnlySelection() {
+		let elements = UVEditor.getMappableElements();
+		return elements.length > 0 && elements.every(el => el instanceof Mesh);
+	},
 	isBoxUV() {
 		let selected_cubes = Cube.selected;
 		return selected_cubes.length ? !selected_cubes.find(cube => !cube.box_uv) : Project.box_uv;
@@ -820,10 +825,11 @@ export const UVEditor = {
 
 			if (selected_vertices.length) {
 				let min = Infinity;
+				const selected_vertex_set = new Set(selected_vertices);
 				UVEditor.getSelectedFaces(elements[0]).forEach(fkey => {
 					let face = elements[0].faces[fkey];
 					face.vertices.forEach(vkey => {
-						if (selected_vertices.includes(vkey) && face.uv[vkey]) {
+						if (selected_vertex_set.has(vkey) && face.uv[vkey]) {
 							min = Math.min(min, face.uv[vkey][axis]);
 						}
 					})
@@ -1136,7 +1142,7 @@ export const UVEditor = {
 	moveSelection(offset, event) {
 		Undo.initEdit({elements: UVEditor.getMappableElements()})
 		let step = canvasGridSize(event.shiftKey || Pressing.overrides.shift, event.ctrlOrCmd || Pressing.overrides.ctrl) / UVEditor.grid;
-		if (UVEditor.isBoxUV()) step = 1;
+		if (UVEditor.isBoxUV() && !UVEditor.isMeshOnlySelection()) step = 1;
 		UVEditor.slidePos((old_val) => {
 			let sign = offset[offset[0] ? 0 : 1];
 			return old_val + step * sign;
@@ -2508,13 +2514,13 @@ BARS.defineActions(function() {
 		click: function (event) {
 			Undo.initEdit({elements: Mesh.selected, uv_only: true})
 			Mesh.selected.forEach(mesh => {
-				let selected_vertices = mesh.getSelectedVertices();
+				let selected_vertices = new Set(mesh.getSelectedVertices());
 				let selected_faces = mesh.getSelectedFaces();
 				let face1 = mesh.faces[selected_faces.last()];
 				let target_coords = {};
 				let main_target_coord;
 				face1.vertices.forEach(vkey => {
-					if (!selected_vertices.includes(vkey)) return;
+					if (!selected_vertices.has(vkey)) return;
 					target_coords[vkey] = face1.uv[vkey];
 					main_target_coord = face1.uv[vkey];
 				});
@@ -2523,7 +2529,7 @@ BARS.defineActions(function() {
 					if (!face || face == face1) return;
 					let i = 0;
 					face.vertices.forEach(vkey => {
-						if (selected_vertices.includes(vkey) && face.uv[vkey]) {
+						if (selected_vertices.has(vkey) && face.uv[vkey]) {
 							face.uv[vkey][0] = (target_coords[vkey] || main_target_coord)[0];
 							face.uv[vkey][1] = (target_coords[vkey] || main_target_coord)[1];
 							i++;
@@ -2636,6 +2642,7 @@ BARS.defineActions(function() {
 			Undo.initEdit({elements, uv_only: true})
 			elements.forEach(element => {
 				let selected_vertices = element instanceof Mesh && element.getSelectedVertices();
+				let selected_vertex_set = selected_vertices && new Set(selected_vertices);
 				UVEditor.getSelectedFaces(element).forEach(fkey => {
 					if (!element.faces[fkey]) return;
 					let face = element.faces[fkey];
@@ -2647,7 +2654,7 @@ BARS.defineActions(function() {
 					}
 					if (element instanceof Mesh) {
 						face.vertices.forEach(vkey => {
-							if ((!selected_vertices.length || selected_vertices.includes(vkey)) && face.uv[vkey]) {
+							if ((!selected_vertices.length || selected_vertex_set.has(vkey)) && face.uv[vkey]) {
 								face.uv[vkey][0] = Math.round(face.uv[vkey][0] / res_x) * res_x;
 								face.uv[vkey][1] = Math.round(face.uv[vkey][1] / res_y) * res_y;
                                 if (UVEditor.isUVClamped()) {
@@ -2923,6 +2930,12 @@ Interface.definePanels(function() {
 					return lines.join(' ');
 				}
 			},
+			mounted() {
+				this.drawMeshHandles();
+			},
+			updated() {
+				this.drawMeshHandles();
+			},
 			watch: {
 				elements() {
 					Vue.nextTick(() => {
@@ -3072,6 +3085,7 @@ Interface.definePanels(function() {
 					})
 				},
 				updateMouseCoords(event) {					
+					this.updateMeshHandleCursor(event);
 					convertTouchEvent(event);
 					if (!this.texture) return;
 					if (PointerTarget.active) return;
@@ -3657,7 +3671,7 @@ Interface.definePanels(function() {
 
 					this.drag({
 						event,
-						snap: UVEditor.isBoxUV() ? 1 : undefined,
+						snap: (UVEditor.isBoxUV() && !UVEditor.isMeshOnlySelection()) ? 1 : undefined,
 						onDrag: (diff_x, diff_y) => {
 							if (!started) {
 								started = true;
@@ -4167,12 +4181,12 @@ Interface.definePanels(function() {
 						onDrag: (x, y, event) => {
 							if (UVEditor.isUVClamped()) {
 								elements.forEach(element => {
-									let vertices = element.getSelectedVertices();
+									let vertices = new Set(element.getSelectedVertices());
 									UVEditor.getSelectedFaces(element).forEach(key => {
 										let face = element.faces[key];
 										if (!face) return;
 										face.vertices.forEach(vertex_key => {
-											if (vertices.includes(vertex_key)) {
+											if (vertices.has(vertex_key)) {
 												x = Math.clamp(x, -face.uv[vertex_key][0], UVEditor.getUVWidth() - face.uv[vertex_key][0]);
 												y = Math.clamp(y, -face.uv[vertex_key][1], UVEditor.getUVHeight() - face.uv[vertex_key][1]);
 											}
@@ -4181,18 +4195,18 @@ Interface.definePanels(function() {
 								})
 							}
 							elements.forEach(element => {
-								let vertices = element.getSelectedVertices().slice();
+								let vertices = new Set(element.getSelectedVertices());
 								UVEditor.getSelectedFaces(element).forEach(key => {
 									let face = element.faces[key];
 									if (!face) return;
 									let old_uv_coords = face.vertices.map(vkey => face.uv[vkey].slice())
 									face.vertices.forEach((vertex_key, i) => {
-										if (vertices.includes(vertex_key)) {
+										if (vertices.has(vertex_key)) {
 											let is_duplicate = face.vertices.find((vkey2, j) => {
 												return j > i && face.uv[vertex_key].equals(old_uv_coords[j])
 											})
 											if (is_duplicate) {
-												vertices.remove(vertex_key);
+												vertices.delete(vertex_key);
 												return;
 											}
 											face.uv[vertex_key][0] += x;
@@ -4253,6 +4267,147 @@ Interface.definePanels(function() {
 						)
 					})
 					return coords.join(' ');
+				},
+				getMeshFacePolygons(element) {
+					let polygons = [];
+					let selected_polygons = [];
+					let selected_faces = new Set(this.mode == 'paint' ? [] : UVEditor.getSelectedFaces(element));
+					let all_selected = this.mode != 'paint' && element.getTypeBehavior('select_faces') == false;
+					let faces = this.filterMeshFaces(element);
+					let factor = this.inner_width / this.uv_resolution[0];
+					for (let fkey in faces) {
+						let face = faces[fkey];
+						if (face.vertices.length <= 2) continue;
+						let is_selected = all_selected || selected_faces.has(fkey);
+						if (!(this.display_uv !== 'selected_faces' || this.mode == 'paint' || is_selected)) continue;
+						if (face.getTexture() != this.texture) continue;
+						let points = '';
+						let sorted = face.getSortedVertices();
+						for (let i = 0; i < sorted.length; i++) {
+							let uv = face.uv[sorted[i]];
+							points += (i ? ' ' : '') + (Math.round(uv[0] * factor * 1000) / 1000) + ',' + (Math.round(uv[1] * factor * 1000) / 1000);
+						}
+						(is_selected ? selected_polygons : polygons).push({key: fkey, points, selected: is_selected});
+					}
+					// Selected faces are listed last so they are drawn on top
+					return polygons.concat(selected_polygons);
+				},
+				getMeshVertexHandles(element) {
+					let handles = [];
+					if (this.mode != 'uv') return handles;
+					let by_id = new Map();
+					let selected = new Set(element.getSelectedVertices());
+					let selected_faces = new Set(UVEditor.getSelectedFaces(element));
+					let faces = this.filterMeshFaces(element);
+					for (let fkey in faces) {
+						let face = faces[fkey];
+						if (face.vertices.length <= 2) continue;
+						if (!selected_faces.has(fkey) || face.getTexture() != this.texture) continue;
+						for (let index = 0; index < face.vertices.length; index++) {
+							let vkey = face.vertices[index];
+							let uv = face.uv[vkey];
+							let id = vkey + '|' + Math.round(uv[0] * 1000) + '|' + Math.round(uv[1] * 1000);
+							let existing = by_id.get(id);
+							if (existing) {
+								if (index == 0) existing.main_corner = true;
+								continue;
+							}
+							let handle = {id, key: vkey, u: uv[0], v: uv[1], main_corner: index == 0, selected: selected.has(vkey)};
+							by_id.set(id, handle);
+							handles.push(handle);
+						}
+					}
+					return handles;
+				},
+				// Vertex handles are drawn on one canvas per render instead of one DOM element each
+				drawMeshHandles() {
+					let canvas = this.$refs.mesh_handles;
+					this.mesh_handle_cache = [];
+					if (!canvas || this.mode != 'uv') return;
+					let width = this.inner_width, height = this.inner_height;
+					let dpr = window.devicePixelRatio || 1;
+					let pixel_w = Math.round(width * dpr), pixel_h = Math.round(height * dpr);
+					if (canvas.width != pixel_w || canvas.height != pixel_h) {
+						canvas.width = pixel_w;
+						canvas.height = pixel_h;
+					}
+					canvas.style.width = width + 'px';
+					canvas.style.height = height + 'px';
+					let ctx = canvas.getContext('2d');
+					ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+					ctx.clearRect(0, 0, width, height);
+					let factor = width / this.uv_resolution[0];
+					// Reading a CSS variable forces a style recalculation, so only re-read it now and then (themes rarely change)
+					let now = performance.now();
+					if (!this.mesh_handle_accent || now - this.mesh_handle_accent_time > 2000) {
+						this.mesh_handle_accent = getComputedStyle(canvas).getPropertyValue('--color-accent').trim() || '#3e90ff';
+						this.mesh_handle_accent_time = now;
+					}
+					let accent = this.mesh_handle_accent;
+					let entries = [];
+					this.getDisplayedUVElements().forEach(element => {
+						if (element.type != 'mesh') return;
+						let handles = this.getMeshVertexHandles(element);
+						handles.forEach(h => {h.x = h.u * factor; h.y = h.v * factor;});
+						entries.push({element, handles});
+					});
+					this.mesh_handle_cache = entries;
+					// Handles scale with the zoom of the UV view: small when zoomed out, up to full size when zoomed in
+					let radius = Math.clamp(width / 200, 1, 4.5);
+					this.mesh_handle_radius = radius;
+					ctx.lineWidth = 1;
+					for (let pass = 0; pass < 2; pass++) {
+						for (let entry of entries) {
+							for (let h of entry.handles) {
+								if (h.selected != (pass == 1)) continue;
+								if (h.main_corner) {
+									ctx.beginPath();
+									ctx.arc(h.x, h.y, radius + 1.5, 0, Math.PI * 2);
+									ctx.strokeStyle = h.selected ? accent : '#ffffff';
+									ctx.stroke();
+								}
+								ctx.beginPath();
+								ctx.arc(h.x, h.y, radius, 0, Math.PI * 2);
+								ctx.fillStyle = h.selected ? accent : '#ffffff';
+								ctx.fill();
+								ctx.strokeStyle = '#000000';
+								ctx.stroke();
+							}
+						}
+					}
+				},
+				findMeshHandleAt(event) {
+					let cache = this.mesh_handle_cache;
+					if (!cache || !cache.length || this.mode != 'uv' || !this.$refs.frame) return null;
+					let point = (event.touches && event.touches[0]) || event;
+					let rect = this.$refs.frame.getBoundingClientRect();
+					let x = point.clientX - rect.left, y = point.clientY - rect.top;
+					let hit_radius = Math.max(5, (this.mesh_handle_radius || 5) + 3);
+					let best = null, best_distance = hit_radius * hit_radius;
+					for (let entry of cache) {
+						for (let h of entry.handles) {
+							let distance = (h.x - x) * (h.x - x) + (h.y - y) * (h.y - y);
+							if (distance <= best_distance) {
+								best_distance = distance;
+								best = {element: entry.element, handle: h};
+							}
+						}
+					}
+					return best;
+				},
+				onMeshHandlePointerDown(event) {
+					if (event.which == 2 || event.which == 3) return;
+					let found = this.findMeshHandleAt(event);
+					if (!found) return;
+					event.preventDefault();
+					event.stopPropagation();
+					this.dragVertices(found.element, found.handle.key, event);
+				},
+				updateMeshHandleCursor(event) {
+					let viewport = this.$refs.viewport;
+					if (!viewport) return;
+					let cursor = this.findMeshHandleAt(event) ? 'move' : '';
+					if (viewport.style.cursor != cursor) viewport.style.cursor = cursor;
 				},
 				getMeshFaceCorner(face, axis) {
 					let val = Infinity;
@@ -5057,6 +5212,8 @@ Interface.definePanels(function() {
 
 					<div id="uv_viewport"
 						@contextmenu="contextMenu($event)"
+						@mousedown.capture="onMeshHandlePointerDown($event)"
+						@touchstart.capture="onMeshHandlePointerDown($event)"
 						@pointerdown="onPointerDown($event)"
 						@touchstart="onTouchStart($event)"
 						@touchend="onTouchEnd($event)"
@@ -5138,34 +5295,18 @@ Interface.definePanels(function() {
 								</div>
 
 								<template v-if="element.type == 'mesh'">
-									<div class="mesh_uv_face uv_face"
-										v-for="(face, key) in filterMeshFaces(element)" :key="element.uuid + ':' + key"
-										v-if="face.vertices.length > 2 && (display_uv !== 'selected_faces' || mode == 'paint' || isFaceSelected(element, key)) && face.getTexture() == texture"
-										:class="{selected: isFaceSelected(element, key)}"
-										@mousedown.prevent="dragFace(element, key, $event)"
-										@touchstart.prevent="dragFace(element, key, $event)"
-										:style="{
-											left: toPixels(getMeshFaceCorner(face, 0), -1),
-											top: toPixels(getMeshFaceCorner(face, 1), -1),
-											width: toPixels(getMeshFaceWidth(face, 0), 2),
-											height: toPixels(getMeshFaceWidth(face, 1), 2),
-										}"
-									>
-										<svg>
-											<polygon :points="getMeshFaceOutline(face)" />
-										</svg>
-										<template v-if="mode == 'uv' && isFaceSelected(element, key)">
-											<div class="uv_mesh_vertex" v-for="(key, index) in face.vertices"
-												:class="{main_corner: index == 0, selected: element.getSelectedVertices().includes(key)}"
-												@mousedown.prevent.stop="dragVertices(element, key, $event)" @touchstart.prevent.stop="dragVertices(element, key, $event)"
-												:style="{left: toPixels( face.uv[key][0] - getMeshFaceCorner(face, 0) ), top: toPixels( face.uv[key][1] - getMeshFaceCorner(face, 1) )}"
-											>
-											</div>
-										</template>
-									</div>
+									<svg class="mesh_uv_faces" :width="inner_width" :height="inner_height">
+										<polygon class="mesh_uv_face uv_face" v-for="face in getMeshFacePolygons(element)" :key="element.uuid + ':' + face.key"
+											:class="{selected: face.selected}" :points="face.points"
+											@mousedown.prevent="dragFace(element, face.key, $event)"
+											@touchstart.prevent="dragFace(element, face.key, $event)"
+										/>
+									</svg>
 								</template>
 
 							</template>
+
+							<canvas class="mesh_uv_handles" ref="mesh_handles" v-if="mode == 'uv'"></canvas>
 
 							<div id="uv_selection_frame" v-if="mode == 'uv' && isScalingAvailable()" :style="getUVSelectionFrameStyle()">
 								<div id="uv_rotate_handle" v-if="isRotatingAvailable()"

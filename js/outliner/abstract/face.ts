@@ -36,6 +36,30 @@ export abstract class Face {
 		}
 		return this;
 	}
+	private static _tex_map_cache = new WeakMap<Texture[], { len: number, first: Texture, last: Texture, map: Map<string, Texture> }>();
+
+	private static _findTexture(uuid: string): Texture | undefined {
+		const list = Texture.all;
+		const len = list.length;
+		if (len === 0) return undefined;
+		if (len <= 4) {
+			for (let i = 0; i < len; i++) {
+				if (list[i].uuid === uuid) return list[i];
+			}
+			return undefined;
+		}
+		let entry = Face._tex_map_cache.get(list);
+		if (!entry || entry.len !== len || entry.first !== list[0] || entry.last !== list[len - 1]) {
+			const map = new Map<string, Texture>();
+			for (let i = 0; i < len; i++) {
+				map.set(list[i].uuid, list[i]);
+			}
+			entry = { len, first: list[0], last: list[len - 1], map };
+			Face._tex_map_cache.set(list, entry);
+		}
+		return entry.map.get(uuid);
+	}
+
 	getTexture(): Texture | undefined | null | false {
 		let event_result = Blockbench.dispatchEvent('get_face_texture', {face: this, element: this.element});
 		if (event_result) {
@@ -43,13 +67,13 @@ export abstract class Face {
 			if (result) return result;
 		}
 		if (Format.per_group_texture && this.element.parent instanceof Group && this.element.parent.texture) {
-			return Texture.all.find(texture => texture.uuid == (this.element.parent as Group).texture);
+			return Face._findTexture((this.element.parent as Group).texture);
 		}
 		if (this.texture !== null && (Format.single_texture || (Format.single_texture_default && (Format.per_group_texture || !this.texture)))) {
 			return Texture.getDefault();
 		}
 		if (typeof this.texture === 'string') {
-			return Texture.all.find(texture => texture.uuid == this.texture)
+			return Face._findTexture(this.texture);
 		}
 		return this.texture;
 	}

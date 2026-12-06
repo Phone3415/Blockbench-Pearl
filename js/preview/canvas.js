@@ -361,6 +361,8 @@ export const Canvas = {
 		});
 	},
 	updateShading() {
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.markBatchesDirty();
 		Canvas.updateLayeredTextures();
 		Canvas.scene.remove(lights);
 		let settings_brightness = settings.brightness.value/50;
@@ -435,15 +437,173 @@ export const Canvas = {
 		Blockbench.dispatchEvent('update_scene_shading');
 	},
 	updateCubeHighlights(hover_cube, force_off) {
-		Outliner.elements.forEach(element => {
+		if (!Outliner.elements.length) return;
+		if (arguments.length === 1 && !force_off && hover_cube === Canvas._last_hover_cube) {
+			return;
+		}
+		if (arguments.length === 0 || force_off) {
+			Canvas.markBatchesDirty();
+		}
+		Canvas._last_hover_cube = force_off ? undefined : hover_cube;
+		const elements = Outliner.elements;
+		for (let i = 0; i < elements.length; i++) {
+			const element = elements[i];
 			if (element.visibility && element.mesh.geometry && element.preview_controller.updateHighlight) {
 				element.preview_controller.updateHighlight(element, hover_cube, force_off);
 			}
-		})
+		}
+		if (window.Preview) Preview.markAllDirty();
 	},
 
 	face_order: ['east', 'west', 'up', 'down', 'south', 'north'],
 	temp_vectors: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
+
+	_batches_dirty: true,
+	_batches_dirty_at: 0,
+	_batched_meshes: [],
+	static_batch_group: null,
+
+	markBatchesDirty() {
+		Canvas._batches_dirty = true;
+		Canvas._batches_dirty_at = performance.now();
+	},
+
+	disposeStaticBatches() {
+		Canvas.markBatchesDirty();
+		Canvas._batched_meshes = [];
+		if (Canvas.static_batch_group) {
+			if (Canvas.static_batch_group.parent) {
+				Canvas.static_batch_group.parent.remove(Canvas.static_batch_group);
+			}
+			const children = Canvas.static_batch_group.children;
+			for (let i = 0; i < children.length; i++) {
+				if (children[i].geometry) children[i].geometry.dispose();
+			}
+			Canvas.static_batch_group.clear();
+		}
+	},
+
+	prepareStaticBatches() {
+		if (!Canvas._batches_dirty) return;
+		Canvas.disposeStaticBatches();
+		Canvas._batches_dirty = false;
+
+		if (!Canvas.static_batch_group) {
+			Canvas.static_batch_group = new THREE.Group();
+			Canvas.static_batch_group.name = '__static_cube_batches';
+			Canvas.static_batch_group.matrixAutoUpdate = false;
+		}
+
+		const cubes = Cube.all;
+		if (!cubes || cubes.length < 200) return;
+
+		Canvas.scene.updateMatrixWorld();
+
+		// Map<THREE.Material, { pos: number[], norm: number[], uv: number[], idx: number[], vCount: number }>
+		const buckets = new Map();
+		const batched = [];
+		const vTmp = Reusable.vec1;
+		const nTmp = Reusable.vec2;
+		const normMat = new THREE.Matrix3();
+		const cubeRemap = new Int32Array(24);
+
+		for (let i = 0; i < cubes.length; i++) {
+			const cube = cubes[i];
+			const mesh = cube.mesh;
+			if (!cube.visibility || !mesh || !mesh.visible || cube.selected) continue;
+			if (mesh.outline && mesh.outline.visible) continue;
+			if (mesh.grid_box && mesh.grid_box.visible) continue;
+			if (cube.render_order && cube.render_order !== 'default') continue;
+
+			const geom = mesh.geometry;
+			if (!geom || !geom.index || !geom.groups || !geom.groups.length) continue;
+			if (mesh.matrixWorld.determinant() <= 0) continue;
+
+			const posAttr = geom.attributes.position;
+			const normAttr = geom.attributes.normal;
+			const uvAttr = geom.attributes.uv;
+			if (!posAttr || !normAttr || !uvAttr) continue;
+
+			const matProp = mesh.material;
+			const groups = geom.groups;
+			let valid = true;
+			for (let g = 0; g < groups.length; g++) {
+				const mat = Array.isArray(matProp) ? matProp[groups[g].materialIndex] : matProp;
+				if (!mat || mat.transparent) {
+					valid = false;
+					break;
+				}
+			}
+			if (!valid) continue;
+
+			batched.push(mesh);
+			const idxArr = geom.index.array;
+			const posArr = posAttr.array;
+			const normArr = normAttr.array;
+			const uvArr = uvAttr.array;
+			const mw = mesh.matrixWorld;
+			normMat.getNormalMatrix(mw);
+
+			for (let g = 0; g < groups.length; g++) {
+				const grp = groups[g];
+				const mat = Array.isArray(matProp) ? matProp[grp.materialIndex] : matProp;
+				let bucket = buckets.get(mat);
+				if (!bucket) {
+					bucket = { pos: [], norm: [], uv: [], idx: [], vCount: 0 };
+					buckets.set(mat, bucket);
+				}
+
+				const localToBatch = posAttr.count <= 24 ? cubeRemap : new Map();
+				if (posAttr.count <= 24) cubeRemap.fill(-1);
+				const end = grp.start + grp.count;
+				for (let k = grp.start; k < end; k++) {
+					const lv = idxArr[k];
+					let bv = posAttr.count <= 24 ? cubeRemap[lv] : localToBatch.get(lv);
+					if (bv === undefined || bv === -1) {
+						bv = bucket.vCount++;
+						if (posAttr.count <= 24) cubeRemap[lv] = bv;
+						else localToBatch.set(lv, bv);
+
+						const p3 = lv * 3;
+						vTmp.set(posArr[p3], posArr[p3 + 1], posArr[p3 + 2]).applyMatrix4(mw);
+						bucket.pos.push(vTmp.x, vTmp.y, vTmp.z);
+
+						nTmp.set(normArr[p3], normArr[p3 + 1], normArr[p3 + 2]).applyMatrix3(normMat).normalize();
+						bucket.norm.push(nTmp.x, nTmp.y, nTmp.z);
+
+						const u2 = lv * 2;
+						bucket.uv.push(uvArr[u2], uvArr[u2 + 1]);
+					}
+					bucket.idx.push(bv);
+				}
+			}
+		}
+
+		if (batched.length === 0) return;
+
+		buckets.forEach((bucket, mat) => {
+			if (bucket.idx.length === 0) return;
+			const bGeom = new THREE.BufferGeometry();
+			bGeom.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
+			bGeom.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.norm, 3));
+			bGeom.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uv, 2));
+			bGeom.setAttribute('highlight', new THREE.BufferAttribute(new Uint8Array(bucket.vCount), 1));
+			if (bucket.vCount > 65535) {
+				bGeom.setIndex(new THREE.Uint32BufferAttribute(bucket.idx, 1));
+			} else {
+				bGeom.setIndex(new THREE.Uint16BufferAttribute(bucket.idx, 1));
+			}
+			bGeom.computeBoundingBox();
+			bGeom.computeBoundingSphere();
+
+			const bMesh = new THREE.Mesh(bGeom, mat);
+			bMesh.frustumCulled = true;
+			bMesh.matrixAutoUpdate = false;
+			Canvas.static_batch_group.add(bMesh);
+		});
+
+		Canvas._batched_meshes = batched;
+	},
 
 	//Misc
 	raycast(event) {
@@ -521,7 +681,11 @@ export const Canvas = {
 	 * @param {boolean} options.selection Update the selection
 	 */
 	updateView(options) {
-		if (options.elements) {
+		if (!options) return;
+		const has_elements = options.elements && options.elements.length > 0;
+		const has_groups = options.groups && options.groups.length > 0;
+		if (!has_elements && !has_groups && !options.selection) return;
+		if (has_elements) {
 			let aspects = options.element_aspects || {};
 			options.elements.forEach(element => {
 				// TODO: No longer update all when visibility changes, but test in beta to catch issues
@@ -530,9 +694,15 @@ export const Canvas = {
 				
 				if (aspects.transform || update_all) {
 					controller.updateTransform(element);
+					if (element.mesh) element.mesh._lod_max_scale = undefined;
 				}
 				if (aspects.geometry || update_all) {
-					if (controller.updateGeometry) controller.updateGeometry(element);
+					if (controller.updateGeometry) {
+						controller.updateGeometry(element);
+						if (element.mesh && element.mesh.geometry) {
+							element.mesh.geometry.computeBoundingSphere();
+						}
+					}
 				}
 				if (aspects.faces || update_all) {
 					if (controller.updateFaces) controller.updateFaces(element);
@@ -548,7 +718,7 @@ export const Canvas = {
 				}
 			})
 		}
-		if (options.groups) {
+		if (has_groups) {
 			Canvas.updateAllBones(options.groups)
 			for (let group of options.groups) {
 				group.preview_controller.updateVisibility(group);
@@ -557,6 +727,8 @@ export const Canvas = {
 		if (options.selection) {
 			updateSelection();
 		}
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.markBatchesDirty();
 		Blockbench.dispatchEvent('update_view', options);
 	},
 	updateViewMode() {
@@ -566,6 +738,8 @@ export const Canvas = {
 	},
 	//Main updaters
 	clear() {
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.disposeStaticBatches();
 		var objects = []
 		scene.traverse(function(s) {
 			if (s.isElement === true || s.isGroup === true) {
@@ -607,12 +781,18 @@ export const Canvas = {
 		}
 	},
 	updateVisibility() {
+		if (!Outliner.elements.length && !Group.all.length) return;
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.markBatchesDirty();
 		Canvas.updateView({elements: Outliner.elements, element_aspects: {visibility: true}})
 		Group.all.forEach(group => {
 			group.preview_controller.updateVisibility(group);
 		});
 	},
 	updateAllFaces(texture) {
+		if (!Outliner.elements.length) return;
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.markBatchesDirty();
 		Outliner.elements.forEach(function(obj) {
 			if (obj.preview_controller.updateFaces) {
 				var used = true;
@@ -635,7 +815,7 @@ export const Canvas = {
 		})
 	},
 	updateAllUVs() {
-		if (Project.view_mode !== 'textured') return;
+		if (Project.view_mode !== 'textured' || !Outliner.elements.length) return;
 		Canvas.updateView({elements: Outliner.elements, element_aspects: {uv: true}});
 		return;
 	},
@@ -680,7 +860,26 @@ export const Canvas = {
 			mat.side = side
 		})
 	},
+	_position_update_defer: 0,
+	_position_update_pending: false,
+	/** Runs fn and performs at most one Canvas.updatePositions() at the end, instead of one per call inside fn */
+	batchPositionUpdates(fn) {
+		Canvas._position_update_defer++;
+		try {
+			return fn();
+		} finally {
+			Canvas._position_update_defer--;
+			if (Canvas._position_update_defer == 0 && Canvas._position_update_pending) {
+				Canvas._position_update_pending = false;
+				Canvas.updatePositions();
+			}
+		}
+	},
 	updatePositions(leave_selection) {
+		if (Canvas._position_update_defer > 0) {
+			Canvas._position_update_pending = true;
+			return;
+		}
 		updateNslideValues()
 		var arr = Outliner.selected.slice()
 		if (Format.bone_rig && Group.first_selected) {
@@ -724,6 +923,9 @@ export const Canvas = {
 		})
 	},
 	updateAllBones(bones = Group.all) {
+		if (!bones || !bones.length) return;
+		if (window.Preview) Preview.markAllDirty();
+		Canvas.markBatchesDirty();
 		if (Project) Project.model_3d.scale.set(1, 1, 1);
 		bones.forEach((obj) => {
 			obj.preview_controller.updateTransform(obj);

@@ -1820,11 +1820,15 @@ export class Texture {
 			if (layer.blend_mode == 'alpha_mask') {
 				let opacity_factor = layer.opacity / 100;
 				let mask = layer.ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height);
+				const lw = layer.canvas.width;
+				const lh = layer.canvas.height;
+				const lox = layer.offset[0];
+				const loy = layer.offset[1];
 				Painter.scanCanvas(this.ctx, 0, 0, this.canvas.width, this.canvas.height, (px, py, color) => {
-					let mask_coords = [ px - layer.offset[0], py - layer.offset[1] ];
-					if (mask_coords[0] < 0 || mask_coords[0] >= layer.canvas.width) return;
-					if (mask_coords[1] < 0 || mask_coords[1] >= layer.canvas.height) return;
-					let value = mask.data[(mask_coords[1] * layer.canvas.width + mask_coords[0]) * 4];
+					const mx = px - lox;
+					const my = py - loy;
+					if (mx < 0 || mx >= lw || my < 0 || my >= lh) return;
+					let value = mask.data[(my * lw + mx) * 4];
 					color[3] *= (value / 255) * opacity_factor;
 					return color;
 				})
@@ -1840,6 +1844,7 @@ export class Texture {
 
 		if (!Format.image_editor && this.getMaterial()) {
 			this.getOwnMaterial().map.needsUpdate = true;
+			if (window.Preview) Preview.markAllDirty();
 		}
 		if (update_data_url) {
 			this.internal = true;
@@ -1855,6 +1860,7 @@ export class Texture {
 			if (!this.internal) this.convertToInternal();
 			if (!Format.image_editor) {
 				this.getOwnMaterial().map.needsUpdate = true;
+				if (window.Preview) Preview.markAllDirty();
 			}
 			this.source = this.canvas.toDataURL('image/png', 1);
 			this.updateImageFromCanvas();

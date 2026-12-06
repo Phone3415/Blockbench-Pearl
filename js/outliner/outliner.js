@@ -155,7 +155,7 @@ export const Outliner = {
 					let obj = OutlinerNode.uuids[item];
 					if (obj) {
 						handled.add(item);
-						obj.removeFromParent();
+						if (obj.parent) obj.removeFromParent();
 						save_array.push(obj);
 						obj.parent = addGroup;
 					}
@@ -179,7 +179,7 @@ export const Outliner = {
 						continue;
 					}
 
-					obj.removeFromParent();
+					if (obj.parent) obj.removeFromParent();
 					save_array.push(obj)
 					obj.parent = addGroup;
 
@@ -200,9 +200,13 @@ export const Outliner = {
 			}
 		}
 		if (!add_to_project) {
-			Group.all.forEach(group => {
-				group.removeFromParent();
-			})
+			Outliner.root.empty();
+			for (let i = 0; i < Group.all.length; i++) {
+				Group.all[i].parent = null;
+			}
+			for (let i = 0; i < Outliner.elements.length; i++) {
+				Outliner.elements[i].parent = null;
+			}
 		}
 		iterate(array, Outliner.root, 'root');
 
@@ -269,14 +273,27 @@ export class NodePreviewController extends EventSystem {
 	remove(element) {
 		let {mesh} = element;
 		if (mesh?.parent) mesh.parent.remove(mesh);
-		if (mesh?.geometry) mesh.geometry.dispose();
+		if (mesh?.geometry) {
+			if (mesh.geometry.boundsTree && mesh.geometry.disposeBoundsTree) mesh.geometry.disposeBoundsTree();
+			mesh.geometry.dispose();
+		}
 		if (mesh?.outline && mesh.outline.geometry) {
 			mesh.outline.geometry.dispose();
 			if (Transformer.dragging) {
 				Canvas.outlines.remove(Canvas.outlines.getObjectByName(this.uuid+'_ghost_outline'))
 			}
 		}
+		if (mesh?.vertex_points && mesh.vertex_points.geometry) {
+			mesh.vertex_points.geometry.dispose();
+		}
+		if (mesh?.grid_box && mesh.grid_box.geometry) {
+			mesh.grid_box.geometry.dispose();
+		}
+		if (mesh?.pathLine && mesh.pathLine.geometry) {
+			mesh.pathLine.geometry.dispose();
+		}
 		delete Project.nodes_3d[element.uuid];
+		if (window.Preview) Preview.markAllDirty();
 
 		this.dispatchEvent('remove', {element});
 	}
@@ -741,11 +758,34 @@ SharedActions.add('delete', {
 			selection: true,
 			outliner: true,
 		})
-		for (let element of list) {
-			element.remove(false);
-		}
-		for (let group of groups) {
-			group.remove(false);
+		// Removing many elements one at a time rebuilds the element arrays (and notifies Vue) once per element,
+		// so for larger selections collect them and compact the arrays once at the end.
+		const use_bulk = (list.length + groups.length) > 8 && !OutlinerElement._bulk_removing;
+		if (use_bulk) OutlinerElement._bulk_removing = new Set();
+		try {
+			for (let element of list) {
+				element.remove(false);
+			}
+			for (let group of groups) {
+				group.remove(false);
+			}
+		} finally {
+			if (use_bulk) {
+				const removed = OutlinerElement._bulk_removing;
+				OutlinerElement._bulk_removing = null;
+				if (removed && removed.size > 0) {
+					const compact = (arr) => {
+						let w = 0;
+						for (let r = 0; r < arr.length; r++) {
+							if (!removed.has(arr[r])) arr[w++] = arr[r];
+						}
+						if (w !== arr.length) arr.length = w;
+					};
+					compact(Project.elements);
+					compact(Project.selected_elements);
+					removed.forEach(el => delete UVEditor.selected_element_faces[el.uuid]);
+				}
+			}
 		}
 		recursive_list.empty();
 		recursive_groups.empty();
@@ -771,12 +811,14 @@ SharedActions.add('duplicate', {
 		for (let group of Group.all) {
 			if (group.selected) group.selected = false;
 		}
-		for (let group of groups_to_duplicate) {
-			let new_group = group.duplicate();
-			new_group.forEachChild(g => all_new.push(g), Group, true);
-			new_group.multiSelect();
-			new_groups.push(new_group);
-		}
+		Canvas.batchPositionUpdates(() => {
+			for (let group of groups_to_duplicate) {
+				let new_group = group.duplicate();
+				new_group.forEachChild(g => all_new.push(g), Group, true);
+				new_group.multiSelect();
+				new_groups.push(new_group);
+			}
+		});
 
 		updateSelection();
 		Undo.finishEdit('Duplicate group', {
@@ -825,7 +867,7 @@ SharedActions.add('duplicate', {
 		Undo.initEdit({elements: added_elements, outliner: true, selection: true});
 		let list = Outliner.selected.slice();
 		Outliner.selected.empty();
-		list.forEachReverse(function(obj, i) {
+		Canvas.batchPositionUpdates(() => list.forEachReverse(function(obj, i) {
 			if (obj.parent instanceof OutlinerElement && obj.parent.selected) return;
 			if (obj.getTypeBehavior('duplicatable') == false) {
 				obj.markAsSelected();
@@ -839,7 +881,7 @@ SharedActions.add('duplicate', {
 				})
 			}
 			copy.markAsSelected();
-		})
+		}))
 		// Remap references
 		let map = Clipbench.duplicate_map;
 		map.forEach((copy, orig) => {

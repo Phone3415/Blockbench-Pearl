@@ -1,5 +1,20 @@
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from "three-mesh-bvh";
 import { Property } from "../../util/property";
 import { Face } from "../abstract/face";
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+
+function updateMeshBVH(geometry) {
+	if (geometry.boundsTree && geometry.disposeBoundsTree) {
+		geometry.disposeBoundsTree();
+	}
+	const pos = geometry.attributes.position;
+	if (pos && pos.count >= 128 && geometry.computeBoundsTree) {
+		geometry.computeBoundsTree();
+	}
+}
 
 export class MeshFace extends Face {
 	constructor(mesh, data) {
@@ -1426,6 +1441,7 @@ new NodePreviewController(Mesh, {
 		// Compute bounding boxes
 		mesh.geometry.computeBoundingBox();
 		mesh.geometry.computeBoundingSphere();
+		updateMeshBVH(mesh.geometry);
 		mesh.vertex_points.geometry.computeBoundingSphere();
 		mesh.outline.geometry.computeBoundingSphere();
 		mesh.frustumCulled = true;
@@ -1524,42 +1540,67 @@ new NodePreviewController(Mesh, {
 	updateUV(element) {
 		let {mesh, faces} = element;
 		if (mesh === undefined || !mesh.geometry) return;
-		let uv_array = [];
+
+		let vert_count = 0;
+		for (let key in faces) {
+			let face = faces[key];
+			if (face.vertices.length > 2) vert_count += face.vertices.length;
+		}
+
+		let uv_attr = mesh.geometry.attributes.uv;
+		let uv_arr;
+		if (!uv_attr || uv_attr.count !== vert_count) {
+			uv_arr = new Float32Array(vert_count * 2);
+			mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uv_arr, 2));
+		} else {
+			uv_arr = uv_attr.array;
+		}
+
+		const is_uv_mode = Project.view_mode === 'uv';
+		const proj_w = Project.texture_width;
+		const proj_h = Project.texture_height;
+		let write_idx = 0;
 
 		for (let key in faces) {
 			let face = faces[key];
-			if (face.vertices.length <= 2) continue;
-			
+			let vlen = face.vertices.length;
+			if (vlen <= 2) continue;
+
 			let stretch = 1;
 			let frame = 0;
 			let tex = face.getTexture();
 			if (tex instanceof Texture && tex.frameCount > 1) {
-				stretch = tex.frameCount
+				stretch = tex.frameCount;
 				frame = tex.currentFrame || 0;
 			}
-			let uv_size = (tex && Project.view_mode !== 'uv')
-				? [tex.getUVWidth(), tex.getUVHeight()]
-				: [Project.texture_width, Project.texture_height];
+			let uv_w = (tex && !is_uv_mode) ? tex.getUVWidth() : proj_w;
+			let uv_h = (tex && !is_uv_mode) ? tex.getUVHeight() : proj_h;
 
-			let first_values;
-			face.vertices.forEach((key, i) => {
-				let u = (face.uv[key] ? face.uv[key][0] : 0) / uv_size[0];
-				let v = (face.uv[key] ? face.uv[key][1] : 0) / uv_size[1];
+			let first_u = 0;
+			let first_v = 0;
+			for (let i = 0; i < vlen; i++) {
+				let vkey = face.vertices[i];
+				let fuv = face.uv[vkey];
+				let u = (fuv ? fuv[0] : 0) / uv_w;
+				let v = (fuv ? fuv[1] : 0) / uv_h;
 				if (stretch > 1) {
 					v = (v + frame) / stretch;
 				}
 				// Fix grainy visuals when UV all in one point
-				if (!first_values) {
-					first_values = [u, v];
-				} else if (first_values[0] == u && first_values[1] == v) {
-					i < 2 ? u += 0.00005 : v += 0.00005;
-				} 
-				uv_array.push(u, 1-v);
-			})
+				if (i === 0) {
+					first_u = u;
+					first_v = v;
+				} else if (first_u === u && first_v === v) {
+					if (i < 2) u += 0.00005;
+					else v += 0.00005;
+				}
+				uv_arr[write_idx++] = u;
+				uv_arr[write_idx++] = 1 - v;
+			}
 		}
 
-		mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv_array), 2)), 
 		mesh.geometry.attributes.uv.needsUpdate = true;
+		if (window.Preview) Preview.markAllDirty();
 
 		this.dispatchEvent('update_uv', {element});
 
@@ -1687,17 +1728,41 @@ new NodePreviewController(Mesh, {
 			!force_off
 		) ? 1 : 0;
 
-		let array = new Array(mesh.geometry.attributes.highlight.count).fill(highlighted);
+		const attr = mesh.geometry.attributes.highlight;
+		const array = attr.array;
+
+		if (!(!force_off && element.selected && Modes.edit)) {
+			// Fast path for unselected / non-edit meshes: skip if already uniform
+			let already_uniform = array[0] === highlighted;
+			if (already_uniform) {
+				for (let k = 1; k < array.length; k++) {
+					if (array[k] !== highlighted) {
+						already_uniform = false;
+						break;
+					}
+				}
+			}
+			if (already_uniform) {
+				this.dispatchEvent('update_highlight', {element});
+				return;
+			}
+			array.fill(highlighted);
+			attr.needsUpdate = true;
+			this.dispatchEvent('update_highlight', {element});
+			return;
+		}
+
+		array.fill(highlighted);
 		let selection_mode = BarItems.selection_mode.value;
 		let selected_faces = element.getSelectedFaces();
-		
-		if (!force_off && element.selected && Modes.edit) {
+		if (selected_faces.length && (selection_mode == 'face' || selection_mode == 'cluster')) {
+			let selected_set = selected_faces.length > 8 ? new Set(selected_faces) : null;
 			let i = 0;
 			let faces = element.faces;
 			for (let fkey in faces) {
 				let face = faces[fkey];
 				if (face.vertices.length < 3) continue;
-				if (selected_faces.indexOf(fkey) != -1 && (selection_mode == 'face' || selection_mode == 'cluster')) {
+				if (selected_set ? selected_set.has(fkey) : selected_faces.indexOf(fkey) != -1) {
 					for (let j = 0; j < face.vertices.length; j++) {
 						array[i] = 2;
 						i++;
@@ -1708,8 +1773,7 @@ new NodePreviewController(Mesh, {
 			}
 		}
 
-		mesh.geometry.attributes.highlight.array.set(array);
-		mesh.geometry.attributes.highlight.needsUpdate = true;
+		attr.needsUpdate = true;
 
 		this.dispatchEvent('update_highlight', {element});
 	},

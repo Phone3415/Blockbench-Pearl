@@ -40,6 +40,29 @@ export function uncorruptMesh() {
 	updateSelection();
 }
 
+// Index of which faces use each vertex, used to find neighbouring faces without scanning every face
+function buildVertexFaceIndex(faces) {
+	let index = new Map();
+	for (let face of faces) {
+		for (let vkey of face.vertices) {
+			let list = index.get(vkey);
+			if (!list) index.set(vkey, list = []);
+			list.push(face);
+		}
+	}
+	return index;
+}
+// True when a face other than 'face' contains both vertices a and b
+function otherFaceHasVertices(index, face, a, b) {
+	let list_a = index.get(a), list_b = index.get(b);
+	if (!list_a || !list_b) return false;
+	let list = list_a.length <= list_b.length ? list_a : list_b;
+	for (let other of list) {
+		if (other !== face && other.vertices.includes(a) && other.vertices.includes(b)) return true;
+	}
+	return false;
+}
+
 SharedActions.add('delete', {
 	condition: () => Modes.edit && Prop.active_panel == 'preview' && Mesh.selected[0] && Project.mesh_selection[Mesh.selected[0].uuid],
 	run() {
@@ -734,13 +757,17 @@ BARS.defineActions(function() {
 					}
 					let selected_faces = selected_face_keys.map(fkey => mesh.faces[fkey]);
 					let combined_direction;
-
-					selected_faces.forEach(face => {
-						original_vertices.safePush(...face.vertices);
-					})
-					selected_edges.forEach(edge => {
-						original_vertices.safePush(...edge);
-					})
+					// Lookups by vertex instead of scanning arrays for every vertex
+					const vertex_face_index = buildVertexFaceIndex(selected_faces);
+					const original_set = new Set(original_vertices);
+					const addOriginal = vkey => {
+						if (!original_set.has(vkey)) {
+							original_set.add(vkey);
+							original_vertices.push(vkey);
+						}
+					}
+					selected_faces.forEach(face => face.vertices.forEach(addOriginal));
+					selected_edges.forEach(edge => edge.forEach(addOriginal));
 
 					if (original_vertices.length >= 3 && !selected_faces.length) {
 						let [a, b, c] = original_vertices.slice(0, 3).map(vkey => mesh.vertices[vkey].slice());
@@ -750,15 +777,15 @@ BARS.defineActions(function() {
 						let face;
 						for (let fkey in mesh.faces) {
 							let face2 = mesh.faces[fkey];
-							let face_selected_vertices = face2.vertices.filter(vkey => original_vertices.includes(vkey));
+							let face_selected_vertices = face2.vertices.filter(vkey => original_set.has(vkey));
 							if (face_selected_vertices.length >= 2 && face_selected_vertices.length < face2.vertices.length && face2.vertices.length > 2) {
 								face = face2;
 								break;
 							}
 						}
 						if (face) {
-							let selected_corner = mesh.vertices[face.vertices.find(vkey => original_vertices.includes(vkey))];
-							let opposite_corner = mesh.vertices[face.vertices.find(vkey => !original_vertices.includes(vkey))];
+							let selected_corner = mesh.vertices[face.vertices.find(vkey => original_set.has(vkey))];
+							let opposite_corner = mesh.vertices[face.vertices.find(vkey => !original_set.has(vkey))];
 							let face_geo_dir = opposite_corner.slice().V3_subtract(selected_corner);
 							if (Reusable.vec1.fromArray(face_geo_dir).angleTo(normal) < 1) {
 								normal.negate();
@@ -791,7 +818,7 @@ BARS.defineActions(function() {
 						}
 						if (!direction) {
 							let directions = [];
-							selected_faces.forEach(face => {
+							(vertex_face_index.get(key) || []).forEach(face => {
 								if (face.vertices.includes(key)) {
 									count++;
 									let face_normal = face.getNormal(true);
@@ -820,7 +847,7 @@ BARS.defineActions(function() {
 							let match_count = 0;
 							for (let key in mesh.faces) {
 								let face = mesh.faces[key]; 
-								let matches = face.vertices.filter(vkey => original_vertices.includes(vkey));
+								let matches = face.vertices.filter(vkey => original_set.has(vkey));
 								if (match_level < matches.length) {
 									match_level = matches.length;
 									match_count = 1;
@@ -830,7 +857,7 @@ BARS.defineActions(function() {
 								}
 								if (match_level == 3) break;
 							}
-							
+
 							if (match_level < 3 && match_count > 2 && original_vertices.length > 2) {
 								// If multiple faces connect to the line, there is no point in choosing one for the normal
 								// Instead, construct the normal between the first 2 selected vertices
@@ -840,7 +867,7 @@ BARS.defineActions(function() {
 								let difference = new THREE.Vector3();
 								let signs_done = [];
 								match.vertices.forEach(vkey => {
-									let sign = original_vertices.includes(vkey) ? 1 : -1;
+									let sign = original_set.has(vkey) ? 1 : -1;
 									difference.x += mesh.vertices[vkey][0] * sign;
 									difference.y += mesh.vertices[vkey][1] * sign;
 									difference.z += mesh.vertices[vkey][2] * sign;
@@ -860,6 +887,10 @@ BARS.defineActions(function() {
 						return vector;
 					}))
 					Project.mesh_selection[mesh.uuid].vertices.replace(new_vertices);
+					const original_index = new Map();
+					original_vertices.forEach((vkey, i) => original_index.set(vkey, i));
+					const new_index = new Map();
+					new_vertices.forEach((vkey, i) => new_index.set(vkey, i));
 
 					// Pre-compute ALL UVs before modifying any face (faces are still unmodified)
 					const vec1 = new THREE.Vector3();
@@ -875,6 +906,7 @@ BARS.defineActions(function() {
 					const face_orig_keys = new Map()
 					const face_new_uvs = new Map()
 					const face_side_data = new Map()  // face -> [{a, b, orig_a, orig_b, uv_a, uv_b}, ...]
+					const selected_face_index = buildVertexFaceIndex(selected_faces);
 					selected_faces.forEach(face => {
 						if (face.vertices.length < 3) return;
 						// Save original vertex keys
@@ -885,7 +917,7 @@ BARS.defineActions(function() {
 						// Cap face UVs: project new vertex positions onto old face plane
 						const cap_uvs = {}
 						for (const vertex_key of face.vertices) {
-							const new_vertex_key = new_vertices[original_vertices.indexOf(vertex_key)];
+							const new_vertex_key = new_vertices[(original_index.get(vertex_key) ?? -1)];
 							cap_uvs[new_vertex_key] = face.localToUV(vec1.fromArray(mesh.vertices[new_vertex_key]));
 						}
 						face_new_uvs.set(face, cap_uvs)
@@ -908,10 +940,10 @@ BARS.defineActions(function() {
 						sorted.forEach((orig_a, i) => {
 							let orig_b = sorted[i+1] || sorted[0];
 							if (sorted.length == 2 && i) return;
-							if (selected_faces.find(f => f != face && f.vertices.includes(orig_a) && f.vertices.includes(orig_b))) return;
+							if (otherFaceHasVertices(selected_face_index, face, orig_a, orig_b)) return;
 							// orig_a/orig_b are old keys (face unmodified); map to new keys
-							let a = new_vertices[original_vertices.indexOf(orig_a)]
-							let b = new_vertices[original_vertices.indexOf(orig_b)]
+							let a = new_vertices[(original_index.get(orig_a) ?? -1)]
+							let b = new_vertices[(original_index.get(orig_b) ?? -1)]
 							_poa.fromArray(mesh.vertices[orig_a]);
 							_pob.fromArray(mesh.vertices[orig_b]);
 							_ed.copy(_pob).sub(_poa).normalize();
@@ -942,7 +974,7 @@ BARS.defineActions(function() {
 						if (face.vertices.length < 3) return;
 						let cap_uvs = face_new_uvs.get(face)
 						face.vertices.forEach((key, index) => {
-							const new_vertex_key = new_vertices[original_vertices.indexOf(key)];
+							const new_vertex_key = new_vertices[(original_index.get(key) ?? -1)];
 							face.vertices[index] = new_vertex_key;
 							delete face.uv[key];
 							face.uv[new_vertex_key] = cap_uvs[new_vertex_key];
@@ -950,7 +982,7 @@ BARS.defineActions(function() {
 					})
 
 					// Create side quads from pre-computed data
-					let remaining_vertices = new_vertices.slice();
+					let remaining_vertices = new Set(new_vertices);
 					selected_faces.forEach((face, face_index) => {
 						if (face.vertices.length < 3) return;
 						let old_uvs = face_old_uvs.get(face)
@@ -962,8 +994,8 @@ BARS.defineActions(function() {
 							});
 							let [face_key] = mesh.addFaces(new_face);
 							new_face_keys.push(face_key);
-							remaining_vertices.remove(q.a);
-							remaining_vertices.remove(q.b);
+							remaining_vertices.delete(q.a);
+							remaining_vertices.delete(q.b);
 						})
 						if (face.getSortedVertices().length == 2) delete mesh.faces[selected_face_keys[face_index]];
 					})
@@ -984,7 +1016,7 @@ BARS.defineActions(function() {
 						if (sorted_vertices[0] == edge[0] && sorted_vertices[1] != edge[1]) {
 							edge.reverse();
 						}
-						let [a, b] = edge.map(vkey => new_vertices[original_vertices.indexOf(vkey)]);
+						let [a, b] = edge.map(vkey => new_vertices[(original_index.get(vkey) ?? -1)]);
 							let [c, d] = edge;
 							let new_face = new MeshFace(mesh, face).extend({
 								vertices: [a, b, c, d],
@@ -1001,18 +1033,19 @@ BARS.defineActions(function() {
 						let [face_key] = mesh.addFaces(new_face);
 						new_face_keys.push(face_key);
 						new_faces.push(new_face);
-						remaining_vertices.remove(a);
-						remaining_vertices.remove(b);
+						remaining_vertices.delete(a);
+						remaining_vertices.delete(b);
 					})
 
 					// Create line between points
+					let vertices_in_faces = new Set();
+					mesh.forAllFaces(face => face.vertices.forEach(vkey => vertices_in_faces.add(vkey)));
+					let vertices_in_selected_faces = new Set();
+					selected_faces.forEach(face => face.vertices.forEach(vkey => vertices_in_selected_faces.add(vkey)));
 					remaining_vertices.forEach(a => {
-						let b = original_vertices[new_vertices.indexOf(a)]
-						let b_in_face = false;
-						mesh.forAllFaces(face => {
-							if (face.vertices.includes(b)) b_in_face = true;
-						})
-						if (selected_faces.find(f => f.vertices.includes(a)) && !b_in_face) {
+						let b = original_vertices[(new_index.get(a) ?? -1)]
+						let b_in_face = vertices_in_faces.has(b);
+						if (vertices_in_selected_faces.has(a) && !b_in_face) {
 							// Remove line if in the middle of other faces
 							delete mesh.vertices[b];
 						} else {
@@ -1026,7 +1059,7 @@ BARS.defineActions(function() {
 					// Update edge selection
 					selected_edges.forEach(edge => {
 						edge.forEach((vkey, i) => {
-							edge[i] = new_vertices[original_vertices.indexOf(vkey)];
+							edge[i] = new_vertices[(original_index.get(vkey) ?? -1)];
 						});
 					})
 				})
@@ -1053,7 +1086,7 @@ BARS.defineActions(function() {
 			})
 		}
 	})
-	new Action('solidify_mesh_selection', {
+new Action('solidify_mesh_selection', {
 		icon: 'bottom_panel_open',
 		category: 'edit',
 		condition: {modes: ['edit'], features: ['meshes'], method: () => (Mesh.selected[0] && Mesh.selected[0].getSelectedFaces().length)},
@@ -1069,8 +1102,16 @@ BARS.defineActions(function() {
 					let selected_faces = selected_face_keys.map(fkey => mesh.faces[fkey]);
 					let combined_direction;
 
+					// Lookups by vertex instead of scanning arrays for every vertex
+					const vertex_face_index = buildVertexFaceIndex(selected_faces);
+					const original_set = new Set();
 					selected_faces.forEach(face => {
-						original_vertices.safePush(...face.vertices);
+						face.vertices.forEach(vkey => {
+							if (!original_set.has(vkey)) {
+								original_set.add(vkey);
+								original_vertices.push(vkey);
+							}
+						});
 					})
 
 					// Calculate direction
@@ -1104,7 +1145,7 @@ BARS.defineActions(function() {
 						let vector = mesh.vertices[key].slice();
 						let direction;
 						let count = 0;
-						selected_faces.forEach(face => {
+						(vertex_face_index.get(key) || []).forEach(face => {
 							if (face.vertices.includes(key)) {
 								count++;
 								if (!direction) {
@@ -1133,7 +1174,7 @@ BARS.defineActions(function() {
 								}
 								if (match_level == 3) break;
 							}
-							
+
 							if (match_level < 3 && match_count > 2 && original_vertices.length > 2) {
 								// If multiple faces connect to the line, there is no point in choosing one for the normal
 								// Instead, construct the normal between the first 2 selected vertices
@@ -1163,6 +1204,10 @@ BARS.defineActions(function() {
 						return vector;
 					}))
 					Project.mesh_selection[mesh.uuid].vertices.replace(new_vertices);
+					const original_index = new Map();
+					original_vertices.forEach((vkey, i) => original_index.set(vkey, i));
+					const new_index = new Map();
+					new_vertices.forEach((vkey, i) => new_index.set(vkey, i));
 
 					// Duplicate faces
 					selected_faces.forEach(face => {
@@ -1174,7 +1219,7 @@ BARS.defineActions(function() {
 
 						// Move original face to new spot
 						face.vertices.forEach((key, index) => {
-							face.vertices[index] = new_vertices[original_vertices.indexOf(key)];
+							face.vertices[index] = new_vertices[(original_index.get(key) ?? -1)];
 							let uv = face.uv[key];
 							delete face.uv[key];
 							face.uv[face.vertices[index]] = uv;
@@ -1182,27 +1227,28 @@ BARS.defineActions(function() {
 					})
 
 					// Create extra quads on sides
-					let remaining_vertices = new_vertices.slice();
+					let remaining_vertices = new Set(new_vertices);
+					const selected_face_index = buildVertexFaceIndex(selected_faces);
 					selected_faces.forEach((face, face_index) => {
 						let vertices = face.getSortedVertices();
 						vertices.forEach((a, i) => {
 							let b = vertices[i+1] || vertices[0];
 							if (vertices.length == 2 && i) return; // Only create one quad when extruding line
-							if (selected_faces.find(f => f != face && f.vertices.includes(a) && f.vertices.includes(b))) return;
+							if (otherFaceHasVertices(selected_face_index, face, a, b)) return;
 
 							let new_face = new MeshFace(mesh, mesh.faces[selected_face_keys[face_index]]).extend({
 								vertices: [
 									b,
 									a,
-									original_vertices[new_vertices.indexOf(a)],
-									original_vertices[new_vertices.indexOf(b)],
+									original_vertices[(new_index.get(a) ?? -1)],
+									original_vertices[(new_index.get(b) ?? -1)],
 								]
 							});
 							let [face_key] = mesh.addFaces(new_face);
 							selected_face_keys.push(face_key);
 							new_face_keys.push(face_key);
-							remaining_vertices.remove(a);
-							remaining_vertices.remove(b);
+							remaining_vertices.delete(a);
+							remaining_vertices.delete(b);
 						})
 
 						if (vertices.length == 2) delete mesh.faces[selected_face_keys[face_index]];
@@ -1220,7 +1266,7 @@ BARS.defineActions(function() {
 			})
 		}
 	})
-	new Action('inset_mesh_selection', {
+new Action('inset_mesh_selection', {
 		icon: 'fa-compress-arrows-alt',
 		category: 'edit',
 		keybind: new Keybind({key: 'i', shift: true}),
@@ -1237,10 +1283,11 @@ BARS.defineActions(function() {
 					let selected_face_keys = mesh.getSelectedFaces();
 					let selected_faces = selected_face_keys.map(fkey => mesh.faces[fkey]).filter(face => face.vertices.length >= 3);
 					let modified_face_keys = selected_face_keys.slice();
-	
+					const vertex_face_index = buildVertexFaceIndex(selected_faces);
+
 					new_vertices = mesh.addVertices(...original_vertices.map(vkey => {
 						let vector = mesh.vertices[vkey].slice();
-						let affected_faces = selected_faces.filter(face => {
+						let affected_faces = (vertex_face_index.get(vkey) || []).filter(face => {
 							return face.vertices.includes(vkey)
 						})
 						if (affected_faces.length == 0) return;
@@ -1265,21 +1312,25 @@ BARS.defineActions(function() {
 						}
 						if (affected_faces.length == 2) {
 							let vkey2 = affected_faces[0].vertices.find(_vkey => _vkey != vkey && affected_faces[1].vertices.includes(_vkey));
-							
+
 							vector = vector.map((v, i) => Math.lerp(v, mesh.vertices[vkey2][i], offset/200));
 						}
 						return vector;
 					}).filter(vec => vec instanceof Array))
 					if (!new_vertices.length) return;
-	
+
 					Project.mesh_selection[mesh.uuid].vertices.replace(new_vertices);
-	
+					const original_index = new Map();
+					original_vertices.forEach((vkey, i) => original_index.set(vkey, i));
+					const new_index = new Map();
+					new_vertices.forEach((vkey, i) => new_index.set(vkey, i));
+
 					// Move Faces
 					selected_faces.forEach(face => {
 						// Calculate new UVs for new vertex positions before modifying face.
 						const new_uvs = {}
 						for (const vertex_key of face.vertices) {
-							const new_vertex_key = new_vertices[original_vertices.indexOf(vertex_key)];
+							const new_vertex_key = new_vertices[(original_index.get(vertex_key) ?? -1)];
 							const new_vertex_position = mesh.vertices[new_vertex_key];
 							new_uvs[new_vertex_key] = face.localToUV(vec1.fromArray(new_vertex_position));
 						}
@@ -1287,7 +1338,7 @@ BARS.defineActions(function() {
 						const old_uvs = {...face.uv}
 						// Modify face after calculating UVs
 						face.vertices.forEach((vertex_key, index) => {
-							const new_vertex_key = new_vertices[original_vertices.indexOf(vertex_key)];
+							const new_vertex_key = new_vertices[(original_index.get(vertex_key) ?? -1)];
 							face.vertices[index] = new_vertex_key;
 							delete face.uv[vertex_key];
 							face.uv[new_vertex_key] = new_uvs[new_vertex_key];
@@ -1295,27 +1346,28 @@ BARS.defineActions(function() {
 						// Attach saved data for side quad creation
 						face._old_uvs = old_uvs
 					})
-	
+
 					// Create extra quads on sides
-					let remaining_vertices = new_vertices.slice();
+					let remaining_vertices = new Set(new_vertices);
+					const selected_face_index = buildVertexFaceIndex(selected_faces);
 					selected_faces.forEach((face, face_index) => {
 						let vertices = face.getSortedVertices();
 						vertices.forEach((a, i) => {
 							let b = vertices[i+1] || vertices[0];
 							if (vertices.length == 2 && i) return; // Only create one quad when extruding line
-							if (selected_faces.find(f => f != face && f.vertices.includes(a) && f.vertices.includes(b))) return;
+							if (otherFaceHasVertices(selected_face_index, face, a, b)) return;
 
 							let new_face_vertices = [
 								b,
 								a,
-								original_vertices[new_vertices.indexOf(a)],
-								original_vertices[new_vertices.indexOf(b)],
+								original_vertices[(new_index.get(a) ?? -1)],
+								original_vertices[(new_index.get(b) ?? -1)],
 							];
 							let new_face_uv = {
 								[a]: face.uv[a],
 								[b]: face.uv[b],
-								[new_face_vertices[2]]: face._old_uvs[original_vertices[new_vertices.indexOf(a)]],
-								[new_face_vertices[3]]: face._old_uvs[original_vertices[new_vertices.indexOf(b)]],
+								[new_face_vertices[2]]: face._old_uvs[original_vertices[(new_index.get(a) ?? -1)]],
+								[new_face_vertices[3]]: face._old_uvs[original_vertices[(new_index.get(b) ?? -1)]],
 							};
 							let new_face = new MeshFace(mesh, mesh.faces[selected_face_keys[face_index]]).extend({
 								vertices: new_face_vertices,
@@ -1323,17 +1375,25 @@ BARS.defineActions(function() {
 							});
 							let [fkey] = mesh.addFaces(new_face);
 							modified_face_keys.push(fkey);
-							remaining_vertices.remove(a);
-							remaining_vertices.remove(b);
+							remaining_vertices.delete(a);
+							remaining_vertices.delete(b);
 						})
-	
+
 						if (vertices.length == 2) delete mesh.faces[selected_face_keys[face_index]];
 					})
-	
+
+					let faces_by_vertex = new Map();
+					for (let fkey in mesh.faces) {
+						let face = mesh.faces[fkey];
+						face.vertices.forEach(vkey => {
+							let list = faces_by_vertex.get(vkey);
+							if (!list) faces_by_vertex.set(vkey, list = []);
+							list.push(face);
+						});
+					}
 					remaining_vertices.forEach(a => {
-						let b = original_vertices[new_vertices.indexOf(a)];
-						for (let fkey in mesh.faces) {
-							let face = mesh.faces[fkey];
+						let b = original_vertices[(new_index.get(a) ?? -1)];
+						for (let face of (faces_by_vertex.get(b) || [])) {
 							if (face.vertices.includes(b)) {
 								face.vertices.splice(face.vertices.indexOf(b), 1, a);
 								face.uv[a] = face.uv[b];
@@ -1364,13 +1424,46 @@ BARS.defineActions(function() {
 			Mesh.selected.forEach(mesh => {
 				let edges = mesh.getSelectedEdges(true);
 				let selected_vertices = mesh.getSelectedVertices(true);
+				// Index of which faces use each vertex, so an edge's faces can be found without scanning every face.
+				// Face order is remembered so results stay in the same order as iterating mesh.faces.
+				let face_order = new Map();
+				let vertex_faces = new Map();
+				let link = (vkey, fkey) => {
+					let set = vertex_faces.get(vkey);
+					if (!set) vertex_faces.set(vkey, set = new Set());
+					set.add(fkey);
+				}
+				let unlink = (vkey, fkey) => {
+					let set = vertex_faces.get(vkey);
+					if (set) set.delete(fkey);
+				}
+				let order_index = 0;
+				for (let fkey in mesh.faces) {
+					face_order.set(fkey, order_index++);
+					mesh.faces[fkey].vertices.forEach(vkey => link(vkey, fkey));
+				}
+				let deleteFace = (fkey) => {
+					let face = mesh.faces[fkey];
+					if (face) face.vertices.forEach(vkey => unlink(vkey, fkey));
+					delete mesh.faces[fkey];
+				}
 				for (let edge of edges) {
 					let adjacent_faces = [];
 					let adjacent_fkeys = [];
-					for (let fkey in mesh.faces) {
+					let faces_a = vertex_faces.get(edge[0]);
+					let faces_b = vertex_faces.get(edge[1]);
+					let candidates = [];
+					if (faces_a && faces_b) {
+						let [small, large] = faces_a.size <= faces_b.size ? [faces_a, faces_b] : [faces_b, faces_a];
+						for (let fkey of small) {
+							if (large.has(fkey)) candidates.push(fkey);
+						}
+						candidates.sort((a, b) => face_order.get(a) - face_order.get(b));
+					}
+					for (let fkey of candidates) {
 						let face = mesh.faces[fkey];
-						if (!face.vertices.includes(edge[0]) || !face.vertices.includes(edge[1])) continue;
-						
+						if (!face) continue;
+
 						let vertices = face.getSortedVertices();
 						let index_a = vertices.indexOf(edge[0]), index_b = vertices.indexOf(edge[1]);
 						if (vertices.length < 4 || (Math.abs(index_a - index_b) != 2)) {
@@ -1383,12 +1476,14 @@ BARS.defineActions(function() {
 					if (keep_faces) {
 						let face_a = mesh.faces[adjacent_fkeys[0]],
 							face_b = mesh.faces[adjacent_fkeys[1]];
+						let key_b = adjacent_fkeys[1];
 						let vertices_from_a = face_a.vertices.filter(vkey => edge.indexOf(vkey) == -1);
-						
-						delete mesh.faces[adjacent_fkeys[0]];
+
+						deleteFace(adjacent_fkeys[0]);
 						adjacent_fkeys.remove(adjacent_fkeys[0]);
 
 						face_b.vertices.safePush(...vertices_from_a);
+						vertices_from_a.forEach(vkey => link(vkey, key_b));
 						vertices_from_a.forEach((vkey, i) => {
 							face_b.uv[vkey] = face_a.uv[vkey] ? face_a.uv[vkey].slice() : [0, 0];
 						})
@@ -1396,6 +1491,7 @@ BARS.defineActions(function() {
 						edge.forEach(edge_vkey => {
 							if (face_b.vertices.length > 4) {
 								face_b.vertices.remove(edge_vkey);
+								unlink(edge_vkey, key_b);
 								delete face_b.uv[edge_vkey];
 							}
 						})
@@ -1404,12 +1500,12 @@ BARS.defineActions(function() {
 							face_b.invert();
 						}
 					}
-					
+
 					// Remove all other faces and lines
 					adjacent_fkeys.forEach((fkey, i) => {
 						let face = mesh.faces[fkey];
 						if (face && (i > 1 || !keep_faces)) {
-							delete mesh.faces[fkey];
+							deleteFace(fkey);
 						}
 					})
 				}
@@ -1419,20 +1515,14 @@ BARS.defineActions(function() {
 					vertices_used.safePush(...edge);
 				}
 				for (let vkey of vertices_used) {
-					let used = false;
-					for (let fkey in mesh.faces) {
-						if (mesh.faces[fkey].vertices.includes(vkey)) {
-							used = true;
-							break;
-						}
-					}
-					if (!used) {
+					let faces_using = vertex_faces.get(vkey);
+					if (!faces_using || faces_using.size == 0) {
 						delete mesh.vertices[vkey];
 					}
 				}
 				selected_vertices.empty();
 			})
-			Undo.finishEdit('Dissolve edges')
+Undo.finishEdit('Dissolve edges')
 			Canvas.updateView({elements: Mesh.selected, element_aspects: {geometry: true, uv: true, faces: true}, selection: true})
 		}
 	})

@@ -61,7 +61,9 @@ export class Group extends OutlinerNode {
 		if (!this.mesh || !this.mesh.parent) {
 			this.constructor.preview_controller.setup(this);
 		}
-		Canvas.updateAllBones([this]);
+		if (!OutlinerNode._batch_loading) {
+			Canvas.updateAllBones([this]);
+		}
 		return this;
 	}
 	select(event, is_outliner_click) {
@@ -83,6 +85,7 @@ export class Group extends OutlinerNode {
 		if (event && shift_select && this.getParentArray().includes(Group.multi_selected.last()) && is_outliner_click) {
 			let selecting;
 			let last_selected = Group.multi_selected.last();
+			const selected_set = new Set(Outliner.selected);
 			this.getParentArray().forEach((s, i) => {
 				let select_this = false;
 				if (s === last_selected || s === this) {
@@ -94,7 +97,8 @@ export class Group extends OutlinerNode {
 				if (select_this) {
 					if (s instanceof Group) {
 						s.multiSelect()
-					} else if (!Outliner.selected.includes(s)) {
+					} else if (!selected_set.has(s)) {
+						selected_set.add(s);
 						s.markAsSelected()
 					}
 				}
@@ -218,10 +222,32 @@ export class Group extends OutlinerNode {
 		}
 		this.unselect()
 		super.remove();
-		var i = this.children.length-1
-		while (i >= 0) {
-			this.children[i].remove(false)
-			i--;
+		const is_bulk_root = this.children.length > 8 && !OutlinerElement._bulk_removing;
+		if (is_bulk_root) {
+			OutlinerElement._bulk_removing = new Set();
+		}
+		try {
+			var i = this.children.length-1
+			while (i >= 0) {
+				this.children[i].remove(false)
+				i--;
+			}
+		} finally {
+			if (is_bulk_root) {
+				const removed = OutlinerElement._bulk_removing;
+				OutlinerElement._bulk_removing = null;
+				if (removed && removed.size > 0) {
+					const compact = (arr) => {
+						let w = 0;
+						for (let r = 0; r < arr.length; r++) {
+							if (!removed.has(arr[r])) arr[w++] = arr[r];
+						}
+						if (w !== arr.length) arr.splice(w, arr.length - w);
+					};
+					compact(Project.elements);
+					compact(Project.selected_elements);
+				}
+			}
 		}
 		Animator.animations.forEach(animation => {
 			if (animation.animators && animation.animators[this.uuid]) {

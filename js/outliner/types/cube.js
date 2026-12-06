@@ -260,7 +260,7 @@ export class Cube extends OutlinerElement {
 	markAsSelected(...args) {
 		let was_selected = this.selected;
 		super.markAsSelected(...args);
-		if (!was_selected && Cube.selected[0]) {
+		if (!was_selected && this.selected) {
 			let other_selected_faces = UVEditor.selected_faces.slice();
 			let own_selected_faces = UVEditor.getSelectedFaces(this, true);
 			if (other_selected_faces?.length && !own_selected_faces?.length) {
@@ -1141,6 +1141,8 @@ function getRescalingFactor(angle) {
 	return 1 / Math.cos(Math.degToRad(angle));
 }
 
+const CUBE_OUTLINE_ORDER = [2, 3, 6, 7, 2, 0, 1, 4, 5, 0, 5, 7, 6, 4, 1, 3];
+
 new NodePreviewController(Cube, {
 	setup(element) {
 		let mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), Canvas.emptyMaterials[0]);
@@ -1150,6 +1152,7 @@ new NodePreviewController(Cube, {
 		mesh.isElement = true;
 		mesh.visible = element.visibility;
 		mesh.rotation.order = Format.euler_order
+		mesh.matrixAutoUpdate = false;
 
 		mesh.geometry.setAttribute('highlight', new THREE.BufferAttribute(new Uint8Array(24).fill(0), 1));
 
@@ -1161,6 +1164,7 @@ new NodePreviewController(Cube, {
 		line.visible = element.selected;
 		line.renderOrder = 2;
 		line.frustumCulled = false;
+		line.matrixAutoUpdate = false;
 		mesh.outline = line;
 		mesh.add(line);
 
@@ -1188,6 +1192,7 @@ new NodePreviewController(Cube, {
 		} else {
 			mesh.scale.set(1, 1, 1);
 		}
+		mesh.updateMatrix();
 
 		this.dispatchEvent('update_transform', {element});
 	},
@@ -1198,34 +1203,35 @@ new NodePreviewController(Cube, {
 
 		adjustFromAndToForInflateAndStretch(from, to, element);
 
-		from.forEach((v, i) => {
+		for (let i = 0; i < 3; i++) {
 			from[i] -= element.origin[i];
-		})
-		to.forEach((v, i) => {
 			to[i] -= element.origin[i];
 			if (from[i] === to[i]) {
-				to[i] += 0.001
+				to[i] += 0.001;
 			}
-		})
+		}
 		mesh.geometry.setShape(from, to)
 		mesh.geometry.computeBoundingBox()
 		mesh.geometry.computeBoundingSphere()
 
-		// Update outline
-		var vs = [0,1,2,3,4,5,6,7].map(i => {
-			return mesh.geometry.attributes.position.array.slice(i*3, i*3 + 3)
-		});
-		let points = [
-			vs[2], vs[3],
-			vs[6], vs[7],
-			vs[2], vs[0],
-			vs[1], vs[4],
-			vs[5], vs[0],
-			vs[5], vs[7],
-			vs[6], vs[4],
-			vs[1], vs[3]
-		].map(a => new THREE.Vector3().fromArray(a))
-		mesh.outline.geometry.setFromPoints(points);
+		// Update outline directly into a Float32Array without temporary Vector3s
+		const pos_arr = mesh.geometry.attributes.position.array;
+		let outline_attr = mesh.outline.geometry.attributes.position;
+		let out_arr;
+		if (!outline_attr || outline_attr.count !== 16) {
+			out_arr = new Float32Array(48);
+			mesh.outline.geometry.setAttribute('position', new THREE.BufferAttribute(out_arr, 3));
+		} else {
+			out_arr = outline_attr.array;
+		}
+		for (let i = 0; i < 16; i++) {
+			const src = CUBE_OUTLINE_ORDER[i] * 3;
+			const dst = i * 3;
+			out_arr[dst]     = pos_arr[src];
+			out_arr[dst + 1] = pos_arr[src + 1];
+			out_arr[dst + 2] = pos_arr[src + 2];
+		}
+		mesh.outline.geometry.attributes.position.needsUpdate = true;
 
 		this.updatePixelGrid(element);
 
@@ -1437,7 +1443,7 @@ new NodePreviewController(Cube, {
 		) ? 1 : 0;
 
 		if (mesh.geometry.attributes.highlight.array[0] != highlighted) {
-			mesh.geometry.attributes.highlight.array.set(Array(mesh.geometry.attributes.highlight.count).fill(highlighted));
+			mesh.geometry.attributes.highlight.array.fill(highlighted);
 			mesh.geometry.attributes.highlight.needsUpdate = true;
 		}
 

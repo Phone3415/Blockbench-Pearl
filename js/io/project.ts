@@ -541,16 +541,46 @@ export class ModelProject {
 			}
 			
 			this.unselect(true);
-			Texture.all.forEach(tex => tex.stopWatcher());
+			if ((Canvas as any).disposeStaticBatches) (Canvas as any).disposeStaticBatches();
+			Texture.all.forEach(tex => {
+				tex.stopWatcher();
+				if (tex.material) {
+					const mat = tex.material as any;
+					if (mat.map) mat.map.dispose();
+					if (mat.uniforms?.map?.value) mat.uniforms.map.value.dispose();
+					tex.material.dispose();
+				}
+				if (tex.canvas) {
+					tex.canvas.width = 0;
+					tex.canvas.height = 0;
+				}
+			});
 
 			// Clear memory
 			for (let uuid in ProjectData[this.uuid].nodes_3d) {
 				let node_3d = ProjectData[this.uuid].nodes_3d[uuid];
 				if (node_3d.parent) node_3d.parent.remove(node_3d);
-				if (node_3d.geometry) node_3d.geometry.dispose();
+				if (node_3d.geometry) {
+					if ((node_3d.geometry as any).boundsTree && (node_3d.geometry as any).disposeBoundsTree) {
+						(node_3d.geometry as any).disposeBoundsTree();
+					}
+					node_3d.geometry.dispose();
+				}
 				if (node_3d.outline && node_3d.outline.geometry) {
 					node_3d.outline.geometry.dispose();
 				}
+				if (node_3d.vertex_points && node_3d.vertex_points.geometry) {
+					node_3d.vertex_points.geometry.dispose();
+				}
+				if (node_3d.grid_box && node_3d.grid_box.geometry) {
+					node_3d.grid_box.geometry.dispose();
+				}
+				if (node_3d.pathLine && node_3d.pathLine.geometry) {
+					node_3d.pathLine.geometry.dispose();
+				}
+			}
+			if (ProjectData[this.uuid].undo?.history) {
+				ProjectData[this.uuid].undo.history.length = 0;
 			}
 
 			let index = ModelProject.all.indexOf(this);

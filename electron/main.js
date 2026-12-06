@@ -26,6 +26,8 @@ let load_project_data;
 			process.exit(1)
 		}
 		app.setPath('userData', process.argv[index + 1]);
+	} else {
+		app.setPath('userData', path.join(app.getPath('appData'), 'Blockbench'));
 	}
 })()
 

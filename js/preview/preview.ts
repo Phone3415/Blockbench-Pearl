@@ -272,6 +272,15 @@ export class Preview {
 	event_start?: ArrayVector2
 
 	mouse: THREE.Vector2
+	needs_render: boolean = true
+	private _hover_raf: number = 0
+	private _pending_hover_event: MouseEvent | null = null
+
+	static markAllDirty() {
+		for (let i = 0; i < Preview.all.length; i++) {
+			Preview.all[i].needs_render = true;
+		}
+	}
 
 	constructor(options: PreviewOptions) {
 		var scope = this;
@@ -372,6 +381,7 @@ export class Preview {
 				if (this.camOrtho.axis != 'y') this.side_view_target.y = this.controls.target.y;
 				if (this.camOrtho.axis != 'z') this.side_view_target.z = this.controls.target.z;
 			}
+			this.needs_render = true;
 			Blockbench.dispatchEvent('update_camera_position', {preview: this});
 		})
 
@@ -400,7 +410,8 @@ export class Preview {
 				canvas: this.canvas,
 				antialias: typeof options.antialias == 'boolean' ? options.antialias : Settings.get('antialiasing') as boolean,
 				alpha: true,
-				preserveDrawingBuffer: true
+				preserveDrawingBuffer: true,
+				powerPreference: options.offscreen ? 'default' : 'high-performance'
 			});
 		} catch (err) {
 			let error_element = document.querySelector('#loading_error_detail')
@@ -473,6 +484,20 @@ export class Preview {
 		}, false);
 		addEventListeners(this.canvas, 'mousemove touchmove', (event: MouseEvent) => {
 			if (PointerTarget.active == PointerTarget.types.global_drag_slider) return;
+			if (event.type === 'mousemove' && event.buttons === 0) {
+				this._pending_hover_event = event;
+				if (!this._hover_raf) {
+					this._hover_raf = requestAnimationFrame(() => {
+						this._hover_raf = 0;
+						const ev = this._pending_hover_event;
+						this._pending_hover_event = null;
+						if (ev && this.canvas.isConnected) {
+							this.mousemove(ev);
+						}
+					});
+				}
+				return;
+			}
 			this.mousemove(event)
 		}, false);
 		addEventListeners(this.canvas, 'mouseup touchend', (event: MouseEvent) => {
@@ -541,11 +566,12 @@ export class Preview {
 		if (this.css_renderer) this.css_renderer.setSize(this.width, this.height);
 
 		if (this.canvas.isConnected) {
-			this.renderer.setPixelRatio(window.devicePixelRatio);
+			this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 			if ("Transformer" in window) {
 				Transformer.update()
 			}
 		}
+		this.needs_render = true;
 		return this;
 	}
 	updateToneMapping() {
@@ -560,6 +586,10 @@ export class Preview {
 		}
 	}
 	raycast(event: MouseEvent, options = Toolbox.selected.raycast_options || {}): false | RaycastResult {
+		if (!this.width || !this.height) return false;
+		if (!Outliner.elements.length && !Group.multi_selected.length && !(Animator.open && settings.motion_trails.value)) {
+			return false;
+		}
 		convertTouchEvent(event);
 		let canvas_offset = this.canvas.getBoundingClientRect();
 		this.mouse.x = ((event.clientX - canvas_offset.left) / this.width) * 2 - 1;
@@ -575,10 +605,12 @@ export class Preview {
 
 		let tool = Toolbox.selected;
 		var objects = []
-		Outliner.elements.forEach(element => {
+		const elements = Outliner.elements;
+		for (let i = 0; i < elements.length; i++) {
+			const element = elements[i];
 			let mesh = element.mesh;
-			if (element.visibility === false || (mesh && mesh.visible == false)) return;
-			if (element.locked === true && !tool.click_locked_elements) return;
+			if (element.visibility === false || (mesh && mesh.visible == false)) continue;
+			if (element.locked === true && !tool.click_locked_elements) continue;
 			if (mesh && 'geometry' in mesh) {
 				objects.push(mesh);
 				if (Modes.edit && element.selected) {
@@ -598,10 +630,10 @@ export class Preview {
 				// @ts-expect-error
 				objects.push(mesh.sprite);
 			} else if (element instanceof ArmatureBone) {
-				if (Toolbox.selected.id == 'weight_brush' && !(event.altKey || Pressing.overrides.alt)) return;
+				if (Toolbox.selected.id == 'weight_brush' && !(event.altKey || Pressing.overrides.alt)) continue;
 				objects.push(mesh.children[0]);
 			}
-		})
+		}
 		for (let group of Group.multi_selected) {
 			// @ts-expect-error
 			if (group.mesh.vertex_points) objects.push(group.mesh.vertex_points);
@@ -733,30 +765,113 @@ export class Preview {
 			}
 		}
 	}
-	render() {
-		this.controls.update();
-		let background = Canvas.scene.background as THREE.CubeTexture;
-		if (this.isOrtho && background?.isCubeTexture) {
-			Canvas.scene.background = null;
-			background_scene.background = background;
-			background_camera.aspect = this.width / this.height;
-			background_camera.fov = this.camPers.fov;
-			background_camera.updateProjectionMatrix();
-			background_camera.quaternion.copy(this.camera.quaternion);
-			try {
-				this.renderer.render(background_scene, background_camera);
-				this.renderer.autoClear = false;
-				this.renderer.render(Canvas.scene, this.camera);
-			} finally {
-				this.renderer.autoClear = true;
-				background_scene.background = null;
-				Canvas.scene.background = background;
-			}
-		} else {
-			this.renderer.render(Canvas.scene, this.camera);
+	render(only_if_dirty: boolean = false) {
+		if (!this.canvas || (!this.offscreen && (!this.width || !this.height))) return;
+		const moved = this.controls.update();
+		if (only_if_dirty && !moved && !this.needs_render && !this.offscreen) {
+			return;
 		}
-		if (this.css_renderer) {
-			this.css_renderer.render(Canvas.scene, this.camera, this == Preview.selected);
+		this.needs_render = false;
+
+		// Distance-based LOD & sub-pixel culling for large perspective scenes
+		let lod_hidden: THREE.Object3D[] | null = null;
+		if (!this.offscreen && !this.isOrtho && Outliner.elements.length > 64 && this.height > 0) {
+			Canvas.scene.updateMatrixWorld();
+			const proj_scale = this.height / (2 * Math.tan(THREE.MathUtils.degToRad(this.camPers.fov * 0.5)));
+			const inv_cull_px = (2 * proj_scale) / 1.25;
+			const inv_grid_px = (2 * proj_scale) / 24;
+			const cam_pos = this.camPers.position;
+			const center = Reusable.vec1;
+			const elements = Outliner.elements;
+			for (let i = 0; i < elements.length; i++) {
+				const el = elements[i];
+				const mesh = el.mesh as any;
+				if (!mesh || !mesh.visible || !mesh.geometry) continue;
+				const bs = mesh.geometry.boundingSphere;
+				if (!bs) continue;
+				center.copy(bs.center).applyMatrix4(mesh.matrixWorld);
+				const dist_sq = cam_pos.distanceToSquared(center);
+				let max_scale = mesh._lod_max_scale;
+				if (max_scale === undefined) {
+					const me = mesh.matrixWorld.elements;
+					const sx = Math.hypot(me[0], me[1], me[2]);
+					const sy = Math.hypot(me[4], me[5], me[6]);
+					const sz = Math.hypot(me[8], me[9], me[10]);
+					max_scale = Math.max(sx, sy, sz);
+					mesh._lod_max_scale = max_scale;
+				}
+				const r_scaled = bs.radius * max_scale;
+				const cull_dist = r_scaled * inv_cull_px;
+				if (dist_sq > cull_dist * cull_dist && !el.selected) {
+					mesh.visible = false;
+					if (!lod_hidden) lod_hidden = [];
+					lod_hidden.push(mesh);
+				} else if (mesh.grid_box && mesh.grid_box.visible) {
+					const grid_dist = r_scaled * inv_grid_px;
+					if (dist_sq > grid_dist * grid_dist) {
+						mesh.grid_box.visible = false;
+						if (!lod_hidden) lod_hidden = [];
+						lod_hidden.push(mesh.grid_box);
+					}
+				}
+			}
+		}
+
+		// Static cube draw-call batching for large non-animated scenes (1000+ cubes),
+		// debounced 250ms after edits so slider/property tweaks never hitch on rebuilds.
+		let batch_active = false;
+		const can_batch = !this.offscreen && !Animator.open && !Transformer.dragging && Cube.all.length >= 200
+			&& !(Settings.get('highlight_cubes') && Modes.edit && (Canvas as any)._last_hover_cube)
+			&& (!(Canvas as any)._batches_dirty || (performance.now() - ((Canvas as any)._batches_dirty_at || 0)) >= 250);
+		if (can_batch) {
+			(Canvas as any).prepareStaticBatches();
+			const batched_meshes: THREE.Object3D[] = (Canvas as any)._batched_meshes;
+			if (batched_meshes && batched_meshes.length > 0 && (Canvas as any).static_batch_group) {
+				batch_active = true;
+				Canvas.scene.add((Canvas as any).static_batch_group);
+				for (let i = 0; i < batched_meshes.length; i++) {
+					if (batched_meshes[i].visible) {
+						batched_meshes[i].visible = false;
+						if (!lod_hidden) lod_hidden = [];
+						lod_hidden.push(batched_meshes[i]);
+					}
+				}
+			}
+		}
+
+		try {
+			let background = Canvas.scene.background as THREE.CubeTexture;
+			if (this.isOrtho && background?.isCubeTexture) {
+				Canvas.scene.background = null;
+				background_scene.background = background;
+				background_camera.aspect = this.width / this.height;
+				background_camera.fov = this.camPers.fov;
+				background_camera.updateProjectionMatrix();
+				background_camera.quaternion.copy(this.camera.quaternion);
+				try {
+					this.renderer.render(background_scene, background_camera);
+					this.renderer.autoClear = false;
+					this.renderer.render(Canvas.scene, this.camera);
+				} finally {
+					this.renderer.autoClear = true;
+					background_scene.background = null;
+					Canvas.scene.background = background;
+				}
+			} else {
+				this.renderer.render(Canvas.scene, this.camera);
+			}
+			if (this.css_renderer) {
+				this.css_renderer.render(Canvas.scene, this.camera, this == Preview.selected);
+			}
+		} finally {
+			if (batch_active && (Canvas as any).static_batch_group) {
+				Canvas.scene.remove((Canvas as any).static_batch_group);
+			}
+			if (lod_hidden) {
+				for (let i = 0; i < lod_hidden.length; i++) {
+					lod_hidden[i].visible = true;
+				}
+			}
 		}
 	}
 	// MARK: Camera
@@ -1431,6 +1546,7 @@ export class Preview {
 		}
 	}
 	mousemove(event: MouseEvent) {
+		if (!Project) return;
 		let data = this.raycast(event);
 		if (Settings.get('highlight_cubes')) {
 			Canvas.updateCubeHighlights(data && data.element);
@@ -1912,6 +2028,11 @@ export class Preview {
 		}
 	}
 	delete() {
+		if (this._hover_raf) {
+			cancelAnimationFrame(this._hover_raf);
+			this._hover_raf = 0;
+			this._pending_hover_event = null;
+		}
 		this.renderer.dispose();
 		this.renderer.forceContextLoss()
 		this.canvas.remove();
@@ -2547,31 +2668,48 @@ export function setupPreviews() {
 
 	Preview.selected = main_preview;
 	Object.assign(window, {MediaPreview, main_preview});
+
+	const markDirty = () => Preview.markAllDirty();
+	for (const ev of ['update_view', 'update_selection', 'update_camera_position', 'finish_edit', 'undo', 'redo', 'select_mode', 'select_project'] as const) {
+		Blockbench.on(ev, markDirty);
+	}
 }
 
 let last_animation_timestamp = performance.now();
+let cached_preview_el: Element | null = null;
 export function animate() {
 	requestAnimationFrame( animate );
-	if (!settings.background_rendering.value && !document.hasFocus() && !document.querySelector('#preview:hover')) return;
+	if (!cached_preview_el || !cached_preview_el.isConnected) {
+		cached_preview_el = document.querySelector('#preview');
+	}
+	if (!settings.background_rendering.value && !document.hasFocus() && !(cached_preview_el && cached_preview_el.matches(':hover'))) return;
 	if (performance.now() < last_animation_timestamp + 1000 / (settings.fps_limit.value as number) - 1) return;
 
 	last_animation_timestamp = performance.now();
 
 	TickUpdates.Run();
 
+	let is_animating = Transformer.dragging || TextureAnimator.isPlaying ||
+		(Modes.display === true && Canvas.ground_animation === true && !Transformer.hoverAxis && DisplayMode.animate_preview);
 	if (Animator.open) {
 		if (Timeline.playing) {
 			Timeline.loop();
+			is_animating = true;
 		} else if (AnimationController.selected) {
 			AnimationController.selected.updatePreview();
+			is_animating = true;
 		}
+	}
+	if (!Project) {
+		Blockbench.dispatchEvent('render_frame', {});
+		return;
 	}
 	if (Preview.selected) {
 		WinterskyScene.updateFacingRotation(Preview.selected.camera);
 	}
 	Preview.all.forEach(function(prev) {
 		if (prev.canvas.isConnected) {
-			prev.render()
+			prev.render(!is_animating)
 		}
 	})
 	framespersecond++;

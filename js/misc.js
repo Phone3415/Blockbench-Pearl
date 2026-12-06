@@ -106,8 +106,10 @@ export function updateNslideValues() {
 //Selections
 export function updateSelection(options = {}) {
 	if (!Project) return;
+	const selected_set = new Set(Project.selected_elements);
+	const elements_set = new Set(Project.elements);
 	Project.elements.forEach(obj => {
-		let included = Project.selected_elements.includes(obj);
+		let included = selected_set.has(obj);
 		if (included && !obj.selected && !obj.locked) {
 			obj.markAsSelected()
 		} else if ((!included || obj.locked) && obj.selected) {
@@ -163,7 +165,7 @@ export function updateSelection(options = {}) {
 		}
 	})
 	for (var i = Outliner.selected.length-1; i >= 0; i--) {
-		if (!Project.elements.includes(Outliner.selected[i])) {
+		if (!elements_set.has(Outliner.selected[i])) {
 			Outliner.selected.splice(i, 1)
 		}
 	}
@@ -239,10 +241,16 @@ export function unselectAllElements(exceptions) {
 		PreviewModel.transform_model = null;
 		ToastNotification.notifications.preview_model_transform?.delete();
 	}
-	Project.selected_elements.slice().forEach(obj => {
-		if (exceptions instanceof Array && exceptions.includes(obj)) return;
-		obj.unselect()
-	})
+	const exc_set = exceptions instanceof Array && exceptions.length ? new Set(exceptions) : null;
+	const old_selected = Project.selected_elements.slice();
+	if (!exc_set) {
+		Project.selected_elements.empty();
+	}
+	for (let i = 0; i < old_selected.length; i++) {
+		const obj = old_selected[i];
+		if (exc_set && exc_set.has(obj)) continue;
+		obj.unselect();
+	}
 	for (let group of Group.multi_selected) {
 		group.unselect();
 	}
@@ -250,9 +258,12 @@ export function unselectAllElements(exceptions) {
 		s.selected = false
 	})
 	Group.multi_selected.empty();
-	for (let key in Project.mesh_selection) {
-		if (exceptions && exceptions.some(ex => ex.uuid == key)) continue;
-		delete Project.mesh_selection[key];
+	if (Object.keys(Project.mesh_selection).length) {
+		const exc_uuids = exc_set ? new Set(exceptions.map(ex => ex.uuid)) : null;
+		for (let key in Project.mesh_selection) {
+			if (exc_uuids && exc_uuids.has(key)) continue;
+			delete Project.mesh_selection[key];
+		}
 	}
 	if (Modes.animate && Timeline.selected_animator) {
 		Timeline.selected_animator.selected = false;

@@ -491,28 +491,34 @@ var codec = new Codec('project', {
 		if (model.skin_model) {
 			Codecs.skin_model.rebuild(model.skin_model, model.skin_pose, model.skin_pose_data);
 		}
-		if (model.elements) {
-			let default_texture = Texture.getDefault();
-			model.elements.forEach((template) => {
+		const has_outliner = Array.isArray(model.outliner);
+		if (has_outliner) OutlinerNode._batch_loading = true;
+		try {
+			if (model.elements) {
+				let default_texture = Texture.getDefault();
+				model.elements.forEach((template) => {
 
-				let copy = OutlinerElement.fromSave(template, true)
-				for (let face in copy.faces) {
-					if (!Format.single_texture && template.faces) {
-						let texture = template.faces[face].texture !== null && Texture.all[template.faces[face].texture]
-						if (texture) {
-							copy.faces[face].texture = texture.uuid
+					let copy = OutlinerElement.fromSave(template, true)
+					for (let face in copy.faces) {
+						if (!Format.single_texture && template.faces) {
+							let texture = template.faces[face].texture !== null && Texture.all[template.faces[face].texture]
+							if (texture) {
+								copy.faces[face].texture = texture.uuid
+							}
+						} else if (default_texture && copy.faces && copy.faces[face].texture !== null && !Format.single_texture_default) {
+							copy.faces[face].texture = default_texture.uuid
 						}
-					} else if (default_texture && copy.faces && copy.faces[face].texture !== null && !Format.single_texture_default) {
-						copy.faces[face].texture = default_texture.uuid
 					}
-				}
-				copy.init()
-			})
-		}
-		if (model.groups) {
-			model.groups.forEach((template) => {
-				new Group(template, template.uuid).init();
-			})
+					copy.init()
+				})
+			}
+			if (model.groups) {
+				model.groups.forEach((template) => {
+					new Group(template, template.uuid).init();
+				})
+			}
+		} finally {
+			OutlinerNode._batch_loading = false;
 		}
 		if (model.outliner) {
 			Outliner.loadJSON(model.outliner)
@@ -593,8 +599,14 @@ var codec = new Codec('project', {
 			} catch (err) {}
 		}
 		Canvas.updateAllBones()
-		Canvas.updateAllPositions()
-		Canvas.updateAllFaces()
+		updateNslideValues()
+		Canvas.updateView({
+			elements: Outliner.elements,
+			element_aspects: {
+				transform: true,
+			},
+			selection: true,
+		})
 		ReferenceImage.updateAll();
 		Validator.validate()
 		this.dispatchEvent('parsed', {model})
@@ -618,11 +630,11 @@ var codec = new Codec('project', {
 				}
 			}
 			state.selected_elements.forEach(uuid => {
-				let el = Outliner.elements.find(el2 => el2.uuid == uuid);
-				Project.selected_elements.push(el);
+				let el = OutlinerNode.uuids[uuid];
+				if (el) Project.selected_elements.push(el);
 			})
 			if (state.selected_groups) {
-				Group.multi_selected = state.selected_groups.map(uuid => Group.all.find(g => g.uuid == uuid)).filter(g => g instanceof Group);
+				Group.multi_selected = state.selected_groups.map(uuid => OutlinerNode.uuids[uuid]).filter(g => g instanceof Group);
 			}
 			(state.selected_texture && Texture.all.find(t => t.uuid == state.selected_texture))?.select();
 
@@ -710,75 +722,81 @@ var codec = new Codec('project', {
 			}
 		}
 		let adjust_uv = !Format.per_texture_uv_size || !imported_format?.per_texture_uv_size;
-		if (model.elements) {
-			let default_texture = new_textures[0] || Texture.getDefault();
-			let format = Formats[model.meta.model_format] || Format
-			model.elements.forEach(function(element) {
-				if (!OutlinerElement.isTypePermitted(element.type)) return;
+		const has_outliner = Array.isArray(model.outliner);
+		if (has_outliner) OutlinerNode._batch_loading = true;
+		try {
+			if (model.elements) {
+				let default_texture = new_textures[0] || Texture.getDefault();
+				let format = Formats[model.meta.model_format] || Format
+				model.elements.forEach(function(element) {
+					if (!OutlinerElement.isTypePermitted(element.type)) return;
 
-				if (Outliner.elements.find(el => el.uuid == element.uuid)) {
-					let uuid = guid();
-					uuid_map[element.uuid] = uuid;
-					element.uuid = uuid;
-				}
-				var copy = OutlinerElement.fromSave(element, true)
-				if (copy instanceof Cube) {
-					for (var face in copy.faces) {
-						if (!format.single_texture && element.faces) {
-							var texture = element.faces[face].texture !== null && new_textures[element.faces[face].texture]
-							if (texture) {
-								copy.faces[face].texture = texture.uuid
-							}
-						} else if (default_texture && copy.faces && copy.faces[face].texture !== null) {
-							copy.faces[face].texture = default_texture.uuid
-						}
-						if (!copy.box_uv && adjust_uv) {
-							let tex = copy.faces[face].getTexture();
-							if (tex && imported_format?.per_texture_uv_size) {
-								width = tex.uv_width;
-								height = tex.uv_height;
-							}
-							copy.faces[face].uv[0] *= (Project.getUVWidth(tex)) / width;
-							copy.faces[face].uv[2] *= (Project.getUVWidth(tex)) / width;
-							copy.faces[face].uv[1] *= (Project.getUVHeight(tex)) / height;
-							copy.faces[face].uv[3] *= (Project.getUVHeight(tex)) / height;
-						}
+					if (OutlinerNode.uuids[element.uuid]) {
+						let uuid = guid();
+						uuid_map[element.uuid] = uuid;
+						element.uuid = uuid;
 					}
-				} else if (copy instanceof Mesh) {
-					for (let fkey in copy.faces) {
-						if (!format.single_texture && element.faces) {
-							var texture = element.faces[fkey].texture !== null && new_textures[element.faces[fkey].texture]
-							if (texture) {
-								copy.faces[fkey].texture = texture.uuid
-							}
-						} else if (default_texture && copy.faces && copy.faces[fkey].texture !== null) {
-							copy.faces[fkey].texture = default_texture.uuid
-						}
-						if (adjust_uv) {
-							for (let vkey in copy.faces[fkey].uv) {
-								let tex = copy.faces[fkey].getTexture();
-								if (tex && imported_format?.per_texture_uv_size) {
-									width = tex.uv_width;
-									height = tex.uv_height;
+					var copy = OutlinerElement.fromSave(element, true)
+					if (copy instanceof Cube) {
+						for (var face in copy.faces) {
+							if (!format.single_texture && element.faces) {
+								var texture = element.faces[face].texture !== null && new_textures[element.faces[face].texture]
+								if (texture) {
+									copy.faces[face].texture = texture.uuid
 								}
-								copy.faces[fkey].uv[vkey][0] *= Project.getUVWidth(tex) / width;
-								copy.faces[fkey].uv[vkey][1] *= Project.getUVHeight(tex) / height;
+							} else if (default_texture && copy.faces && copy.faces[face].texture !== null) {
+								copy.faces[face].texture = default_texture.uuid
+							}
+							if (!copy.box_uv && adjust_uv) {
+								let tex = copy.faces[face].getTexture();
+								let uv_w = (tex && imported_format?.per_texture_uv_size) ? tex.uv_width : width;
+								let uv_h = (tex && imported_format?.per_texture_uv_size) ? tex.uv_height : height;
+								const scale_u = Project.getUVWidth(tex) / uv_w;
+								const scale_v = Project.getUVHeight(tex) / uv_h;
+								copy.faces[face].uv[0] *= scale_u;
+								copy.faces[face].uv[2] *= scale_u;
+								copy.faces[face].uv[1] *= scale_v;
+								copy.faces[face].uv[3] *= scale_v;
+							}
+						}
+					} else if (copy instanceof Mesh) {
+						for (let fkey in copy.faces) {
+							if (!format.single_texture && element.faces) {
+								var texture = element.faces[fkey].texture !== null && new_textures[element.faces[fkey].texture]
+								if (texture) {
+									copy.faces[fkey].texture = texture.uuid
+								}
+							} else if (default_texture && copy.faces && copy.faces[fkey].texture !== null) {
+								copy.faces[fkey].texture = default_texture.uuid
+							}
+							if (adjust_uv) {
+								let tex = copy.faces[fkey].getTexture();
+								let uv_w = (tex && imported_format?.per_texture_uv_size) ? tex.uv_width : width;
+								let uv_h = (tex && imported_format?.per_texture_uv_size) ? tex.uv_height : height;
+								const scale_u = Project.getUVWidth(tex) / uv_w;
+								const scale_v = Project.getUVHeight(tex) / uv_h;
+								for (let vkey in copy.faces[fkey].uv) {
+									copy.faces[fkey].uv[vkey][0] *= scale_u;
+									copy.faces[fkey].uv[vkey][1] *= scale_v;
+								}
 							}
 						}
 					}
-				}
-				copy.init()
-				new_elements.push(copy);
-			})
-		}
-		if (model.groups) {
-			model.groups.forEach((template) => {
-				if (Group.all.find(g => g.uuid == template.uuid)) {
-					template.uuid = uuid_map[template.uuid] = guid();
-				}
-				let group = new Group(template, template.uuid).init();
-				new_groups.push(group);
-			})
+					copy.init()
+					new_elements.push(copy);
+				})
+			}
+			if (model.groups) {
+				model.groups.forEach((template) => {
+					if (OutlinerNode.uuids[template.uuid]) {
+						template.uuid = uuid_map[template.uuid] = guid();
+					}
+					let group = new Group(template, template.uuid).init();
+					new_groups.push(group);
+				})
+			}
+		} finally {
+			OutlinerNode._batch_loading = false;
 		}
 		if (model.outliner) {
 			// Handle existing UUIDs
@@ -861,8 +879,15 @@ var codec = new Codec('project', {
 		}
 		Undo.finishEdit('Merge project')
 		Canvas.updateAllBones()
-		Canvas.updateAllPositions()
-		Canvas.updateAllFaces()
+		updateNslideValues()
+		Canvas.updateView({
+			elements: new_elements,
+			element_aspects: {
+				transform: true,
+				uv: adjust_uv,
+			},
+			selection: true,
+		})
 		ReferenceImage.updateAll();
 		this.dispatchEvent('parsed', {model})
 	}

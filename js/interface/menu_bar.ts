@@ -533,6 +533,7 @@ export const MenuBar = {
 			'convert_to_mesh',
 			'auto_set_cullfaces',
 			'remove_blank_faces',
+			'cull_concealed_faces',
 			'generate_voxel_shapes',
 			'generate_bedrock_block_box',
 			'generate_bedrock_entity_box',
